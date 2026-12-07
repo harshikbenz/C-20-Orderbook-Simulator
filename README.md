@@ -19,8 +19,8 @@ Public or synthetic data only. Benchmarks are machine-specific and always state 
 | Phase | Scope | Gates | State |
 |---|---|---|---|
 | 0 | Semantics, data contracts, codecs, hashing, RNG, golden fixtures, build/CI | — | **done** |
-| 1 | Reference engine: full order lifecycle, post-only, price band | LOB-A1, A2 | next |
-| 2 | Invariants, bounded parsing, journal/snapshot, crash recovery | LOB-A4–A6 | |
+| 1 | Reference engine: full order lifecycle, post-only, price band; `lob_replay` | LOB-A1, A2 | **done** |
+| 2 | Invariants, bounded parsing, journal/snapshot, crash recovery | LOB-A4–A6 | next |
 | 3 | Pooled engine, open-addressed index, allocation counter, differential runner + shrinker | LOB-A3–A6, A11 | |
 | 3b | Tick-ladder engine, three-way differential tests | LOB-A3 | |
 | 4 | Simulator: L3 feed + client book, latency, informed flow, market maker, risk, ledger | LOB-A7, A9, A10 | |
@@ -46,16 +46,49 @@ cmake --preset release && cmake --build --preset release && ctest --preset relea
 
 `debug`, `asan` and `release` build into `build/<preset>/`. Never benchmark the `asan` build.
 
+## Replay a command file
+
+```bash
+build/release/lob_replay fixtures/golden.csv --expect fixtures/expected_events.csv
+```
+
+```
+engine         reference
+commands       7
+events         16
+rejects        0
+trades         4
+commands_hash  0x481afe4eb75f0bd1
+events_hash    0x604429af083dd9ea
+state_hash     0x57df9149cfe63eb2
+result         ok: every event matches fixtures/expected_events.csv
+```
+
+`--events FILE` (or `-` for stdout) writes the canonical events file; `--max-orders`,
+`--max-levels` and `--max-participants` set capacity. Exit codes: 0 ok, 1 events differ from
+`--expect` (the first difference is printed), 2 usage error, 3 input error, 4 output error,
+5 internal error.
+
 ## Layout
 
 ```
-include/lob/   types, commands, events, config, snapshot, book concept, codec, hash, rng
-src/common/    canonical encoding + hashes, CSV codec, config validation
-tests/         unit tests and golden-fixture consistency tests (GoogleTest, pinned by SHA-256)
-fixtures/      golden command trace, expected events, pinned hashes
-scripts/       bootstrap.sh, canonical_hash.py (independent check of the hash encoding)
-docs/          semantics (the contract), limitations, per-phase design notes
+include/lob/     types, commands, events, config, snapshot, book concept, codec, hash, rng,
+                 validation, reference_book, replay
+src/common/      canonical encoding + hashes, CSV codec, config and order validation
+src/reference/   the reference matching engine
+src/tools/       lob::replay, the library core of lob_replay
+tools/           lob_replay command-line front end
+tests/unit/      types, hash, RNG, config, codec
+tests/golden/    golden fixtures are self-consistent (A1 data) and every engine reproduces them (A1)
+tests/engine/    lifecycle edge cases (A2) and seeded random-stream property tests
+tests/tools/     lob::replay results and failure paths
+tests/support/   shared harness and the seeded stream generator (reused by Phase 3 diff tests)
+fixtures/        golden command trace, expected events, pinned hashes
+scripts/         bootstrap.sh, canonical_hash.py (independent check of the hash encoding)
+docs/            semantics (the contract), limitations, per-phase design notes
 ```
+
+GoogleTest is fetched at configure time, pinned by SHA-256.
 
 ## Acceptance gates
 

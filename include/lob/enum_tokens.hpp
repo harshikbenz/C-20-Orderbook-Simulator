@@ -6,6 +6,7 @@
 // directions. A value outside the enumerators (which a binary codec or fuzzer can produce, because
 // an enum class with a fixed underlying type can hold any value of that type) has no token.
 
+#include <algorithm>
 #include <array>
 #include <optional>
 #include <string_view>
@@ -30,10 +31,8 @@ template <TokenEnum E>
 // True for a named enumerator; false for unset (0) and out-of-range values.
 template <TokenEnum E>
 [[nodiscard]] constexpr bool is_known(E value) noexcept {
-  for (const auto& entry : EnumTokens<E>::entries) {
-    if (entry.first == value) return true;
-  }
-  return false;
+  return std::ranges::any_of(EnumTokens<E>::entries,
+                             [value](const auto& entry) { return entry.first == value; });
 }
 
 template <TokenEnum E>

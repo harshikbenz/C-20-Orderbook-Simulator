@@ -5,13 +5,30 @@ add_executable(
   unit/test_rng.cpp
   unit/test_config.cpp
   unit/test_codec.cpp
-  golden/test_golden_fixture.cpp)
+  golden/test_golden_fixture.cpp
+  golden/test_golden_engine.cpp
+  engine/test_lifecycle.cpp
+  engine/test_random_streams.cpp
+  tools/test_replay.cpp)
 target_link_libraries(lob_tests PRIVATE lob::core GTest::gtest_main)
+target_include_directories(lob_tests PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
 target_compile_definitions(lob_tests PRIVATE LOB_FIXTURES_DIR="${PROJECT_SOURCE_DIR}/fixtures")
 lob_set_project_warnings(lob_tests)
 
 include(GoogleTest)
 gtest_discover_tests(lob_tests DISCOVERY_MODE PRE_TEST)
+
+# The lob_replay executable end to end: the golden trace must match, with the pinned hashes.
+add_test(NAME lob_replay_golden
+         COMMAND lob_replay ${PROJECT_SOURCE_DIR}/fixtures/golden.csv --expect
+                 ${PROJECT_SOURCE_DIR}/fixtures/expected_events.csv)
+# PASS_REGULAR_EXPRESSION replaces the exit-code check, so the pattern includes the result line.
+set_tests_properties(
+  lob_replay_golden
+  PROPERTIES PASS_REGULAR_EXPRESSION
+             "events_hash +0x604429af083dd9ea\nstate_hash +0x57df9149cfe63eb2\nresult +ok")
+add_test(NAME lob_replay_usage_error COMMAND lob_replay --bogus)
+set_tests_properties(lob_replay_usage_error PROPERTIES WILL_FAIL TRUE)
 
 # The canonical encoding is implemented twice (C++ and Python); this checks they agree.
 find_package(Python3 COMPONENTS Interpreter)

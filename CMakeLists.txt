@@ -24,11 +24,22 @@ add_compile_options(-ffp-contract=off)
 include(cmake/CompilerWarnings.cmake)
 include(cmake/Sanitizers.cmake)
 
-add_library(lob_core src/common/canonical.cpp src/common/codec.cpp src/common/config.cpp)
+add_library(
+  lob_core
+  src/common/canonical.cpp
+  src/common/codec.cpp
+  src/common/config.cpp
+  src/common/validation.cpp
+  src/reference/book.cpp
+  src/tools/replay.cpp)
 add_library(lob::core ALIAS lob_core)
 target_include_directories(lob_core PUBLIC ${PROJECT_SOURCE_DIR}/include)
 target_compile_features(lob_core PUBLIC cxx_std_20)
 lob_set_project_warnings(lob_core)
+
+add_executable(lob_replay tools/lob_replay.cpp)
+target_link_libraries(lob_replay PRIVATE lob::core)
+lob_set_project_warnings(lob_replay)
 
 if(LOB_BUILD_TESTS)
   enable_testing()

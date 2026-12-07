@@ -18,6 +18,7 @@
 #include <variant>
 #include <vector>
 
+#include "lob/detail/overloaded.hpp"
 #include "lob/enum_tokens.hpp"
 
 namespace lob {
@@ -25,12 +26,7 @@ namespace {
 
 using namespace std::string_literals;
 
-template <class... Ts>
-struct Overloaded : Ts... {
-  using Ts::operator()...;
-};
-template <class... Ts>
-Overloaded(Ts...) -> Overloaded<Ts...>;
+using detail::Overloaded;
 
 [[noreturn]] void fail(std::size_t line, std::string_view column, const std::string& problem) {
   throw CodecError(line, "column '"s + std::string(column) + "' " + problem);

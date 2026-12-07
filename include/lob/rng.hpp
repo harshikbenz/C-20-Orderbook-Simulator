@@ -9,6 +9,7 @@
 
 #include <array>
 #include <bit>
+#include <cassert>
 #include <cstddef>
 #include <cstdint>
 #include <limits>
@@ -66,6 +67,7 @@ class Xoshiro256ss {
 // 2^64 mod bound are discarded, so the accepted range is an exact multiple of bound.
 [[nodiscard]] constexpr std::uint64_t uniform_below(Xoshiro256ss& rng,
                                                     std::uint64_t bound) noexcept {
+  assert(bound > 0);
   const std::uint64_t threshold = (0 - bound) % bound;  // == 2^64 mod bound
   for (;;) {
     const std::uint64_t r = rng.next();

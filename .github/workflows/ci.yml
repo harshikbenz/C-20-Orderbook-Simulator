@@ -54,7 +54,7 @@ jobs:
         run: python -m pip install -r requirements-dev.txt
       - name: clang-format
         run: clang-format --dry-run --Werror $(git ls-files '*.hpp' '*.cpp')
-      - name: clang-tidy (library sources)
+      - name: clang-tidy (library and tool sources)
         run: |
           cmake --preset debug -DLOB_BUILD_TESTS=OFF
-          clang-tidy -p build/debug --quiet --warnings-as-errors='*' $(git ls-files 'src/*.cpp')
+          clang-tidy -p build/debug --quiet --warnings-as-errors='*' $(git ls-files 'src/*.cpp' 'tools/*.cpp')

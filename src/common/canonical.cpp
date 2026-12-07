@@ -5,15 +5,12 @@
 #include <type_traits>
 #include <variant>
 
+#include "lob/detail/overloaded.hpp"
+
 namespace lob {
 namespace {
 
-template <class... Ts>
-struct Overloaded : Ts... {
-  using Ts::operator()...;
-};
-template <class... Ts>
-Overloaded(Ts...) -> Overloaded<Ts...>;
+using detail::Overloaded;
 
 template <class E>
 void put_enum(Fnv1a64& h, E value) noexcept {

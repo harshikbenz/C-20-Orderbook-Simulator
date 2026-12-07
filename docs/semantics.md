@@ -223,6 +223,8 @@ a ledger cannot double-count it.
 | Reduce to the same or a larger qty | `REDUCE_NOT_SMALLER` |
 | Reduce to a negative qty | `INVALID_QTY` |
 | Book holds `max_live_orders`, a crossing GTC order arrives | `ORDER_CAPACITY`, even if it would fully fill (conservative preflight) |
+| Book holds `max_live_orders`, a Replace arrives | allowed: the old order's slot is freed first |
+| `cl_id` (or `new_cl_id`) is 0 | always `DUPLICATE_CL_ID`: every mark starts at 0, and an ID must be greater than the mark |
 | Command with `seq` gap or repeat | `SequenceError`; no event; replay stops |
 
 ## 9. Invariants (checked after every command in tests)
@@ -314,4 +316,4 @@ pinned hashes are in `fixtures/golden_hashes.txt`.
 | `enum { Buy, Sell }` starting at 0; `bool is_market` | Enums start at 1 with 0 = unset; `OrderType` enum | Zero-initialised fields are visibly "not set"; clearer types |
 | — | Price band and `QTY_TOO_LARGE` | Real venue rule; makes overflow impossible by construction; bounds the ladder engine |
 | — | Post-only flag on NEW and RPL | The market maker's requotes must never take liquidity by accident |
-| Virtual `IBook` interface | `OrderBook` concept; a thin virtual adapter only for the CLI | No virtual dispatch in timed loops; engines measured on equal terms |
+| Virtual `IBook` interface | `OrderBook` concept; tools select an engine by name and call a template over it | No virtual dispatch anywhere, so engines are measured on equal terms |

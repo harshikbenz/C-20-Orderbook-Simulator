@@ -14,10 +14,21 @@ built yet. Nothing here should be described as a finished feature.
 - The simulator's market is synthetic. It does not reconstruct any real order book, and replaying
   public trade prints could not infer queue position anyway.
 
-## Not built yet (as of Phase 0)
+## Reference engine (Phase 1)
 
-- **No matching engine exists yet.** The rules are specified in `docs/semantics.md` and the golden
-  fixtures are checked for consistency, but nothing executes them until Phase 1.
+- **Built for clarity, not speed.** It uses `std::map`, `std::list` and `std::unordered_map`, so
+  it allocates on every resting order and chases pointers. It is the oracle for the faster engines,
+  not a benchmark contender, and no performance number for it is published.
+- **Not allocation-failure-safe.** Logical capacity (`max_live_orders`, `max_price_levels`) is
+  enforced exactly, before any trade. A physical `std::bad_alloc` in the middle of a command would
+  leave the book unspecified. The pooled engine (Phase 3) preallocates and cannot fail this way.
+- **Only one engine to compare against.** Until Phase 3 the reference engine is checked against
+  the hand-written golden trace, hand-written edge cases and generic properties (invariants,
+  quantity conservation, price rules, self-trade prevention), not against an independent
+  implementation. `lob_replay --engine` accepts only `reference`.
+
+## Not built yet (as of Phase 1)
+
 - No journal checksums, snapshot files, crash recovery, or binary codec (Phase 2).
 - No pooled or ladder engine, differential runner, or allocation counting (Phases 3 and 3b).
 - No simulator, market-data feed, strategy, risk checks, or ledger (Phase 4).
@@ -26,7 +37,7 @@ built yet. Nothing here should be described as a finished feature.
 
 ## Known environment gaps
 
-- The CI workflow (`.github/workflows/ci.yml`) has not run yet, because the repository has no
-  GitHub remote. The GCC builds and the Linux clang-tidy job are untested until it does; the macOS
-  builds have been run locally.
+- The CI workflow (`.github/workflows/ci.yml`) has not run yet: nothing has been pushed to the
+  GitHub remote so far. The GCC builds and the Linux clang-tidy job are untested until it runs;
+  the macOS builds have been run locally.
 - LeakSanitizer is unavailable with Apple clang on arm64, so leak checks only run in Linux CI.
