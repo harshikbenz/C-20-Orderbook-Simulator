@@ -37,7 +37,8 @@ built yet. Nothing here should be described as a finished feature.
 
 ## Known environment gaps
 
-- The CI workflow (`.github/workflows/ci.yml`) has not run yet: nothing has been pushed to the
-  GitHub remote so far. The GCC builds and the Linux clang-tidy job are untested until it runs;
-  the macOS builds have been run locally.
+- GCC is not installed on the development Mac, so GCC-only warnings surface only in CI (Linux,
+  GCC 13). The first CI run caught two that clang does not report (`-Wshadow` on a member of a
+  template base class, `-Wdangling-else` around GoogleTest macros); both are fixed and all six
+  jobs pass.
 - LeakSanitizer is unavailable with Apple clang on arm64, so leak checks only run in Linux CI.

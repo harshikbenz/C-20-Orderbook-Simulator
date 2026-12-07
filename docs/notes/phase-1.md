@@ -9,6 +9,8 @@ check the events. Gates **LOB-A1** (golden trace) and **LOB-A2** (lifecycle edge
 **Evidence:** 104 ctest cases pass under debug, ASan + UBSan, and release on macOS arm64 (Apple
 clang 21): the 54 from Phase 0 plus 48 new GoogleTest cases, two end-to-end `lob_replay` runs and
 the Python hash cross-check. clang-tidy is clean on `src/` and `tools/` with warnings as errors.
+CI passes all six jobs: GCC 13 debug and release and clang 18 ASan on Linux, Apple clang ASan and
+release on macOS, and lint. Its first run failed on two GCC-only warnings in test code, now fixed.
 
 - **A1:** after every golden command the engine's events equal that command's slice of
   `expected_events.csv` field for field, and the snapshot (FIFO order, depth, last IDs, client-ID
