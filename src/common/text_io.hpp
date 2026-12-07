@@ -103,7 +103,13 @@ void require_empty(std::string_view field, const Position& at, std::string_view 
 
 class RowBuilder {
  public:
-  explicit RowBuilder(std::string& out) : out_(&out) {}
+  // What token() does with an enum value outside its enumerators.
+  enum class Unknown : std::uint8_t {
+    Throw,
+    Show,  // writes "?<value>", which no parser accepts: for messages only
+  };
+  explicit RowBuilder(std::string& out, Unknown unknown = Unknown::Throw)
+      : out_(&out), unknown_(unknown) {}
 
   void empty() { separator(); }
 
@@ -117,16 +123,21 @@ class RowBuilder {
     out_->append(buffer.data(), static_cast<std::size_t>(ptr - buffer.data()));
   }
 
-  // Throws std::invalid_argument for a value outside the enumerators (it has no token).
+  // A value outside the enumerators has no token: throws std::invalid_argument, or with
+  // Unknown::Show writes "?<value>".
   template <TokenEnum E>
   void token(E value) {
     separator();
     const std::optional<std::string_view> text = to_token(value);
-    if (!text) {
-      throw std::invalid_argument("enum value " + std::to_string(static_cast<unsigned>(value)) +
-                                  " has no text token");
+    if (text) {
+      out_->append(*text);
+      return;
     }
-    out_->append(*text);
+    const std::string number = std::to_string(static_cast<unsigned>(value));
+    if (unknown_ == Unknown::Throw) {
+      throw std::invalid_argument("enum value " + number + " has no text token");
+    }
+    out_->append("?" + number);
   }
 
   void flag(bool value) {
@@ -145,6 +156,7 @@ class RowBuilder {
     first_ = false;
   }
   std::string* out_;
+  Unknown unknown_;
   bool first_ = true;
 };
 

@@ -1,7 +1,7 @@
 #pragma once
 
-// Seeded random command streams for property tests (Phase 1) and differential tests (Phase 3).
-// The mix includes deliberately bad commands so that every reject code is reached.
+// Seeded random command streams for property tests, allocation tests and the differential runner
+// (gate LOB-A3). The mix includes deliberately bad commands so that every reject code is reached.
 //
 // Fed the events through observe(), the generator aims cancels, reduces and replaces mostly at
 // live orders; without it most of them would name filled orders and end as UNKNOWN_ORDER. The
@@ -12,6 +12,8 @@
 #include <array>
 #include <cstddef>
 #include <cstdint>
+#include <span>
+#include <string_view>
 #include <vector>
 
 #include "lob/commands.hpp"
@@ -20,7 +22,7 @@
 #include "lob/rng.hpp"
 #include "lob/types.hpp"
 
-namespace lob::test {
+namespace lob {
 
 struct StreamShape {
   std::uint32_t participants =
@@ -111,7 +113,7 @@ class StreamGenerator {
   }
   void forget(ParticipantId p, ClientOrderId id) {
     std::vector<ClientOrderId>& ids = live_.at(p);
-    const auto it = std::find(ids.begin(), ids.end(), id);
+    const auto it = std::ranges::find(ids, id);
     if (it != ids.end()) ids.erase(it);
   }
   // Mostly a live order of this participant; otherwise a recent ID (often filled or cancelled by
@@ -231,4 +233,29 @@ class StreamGenerator {
   std::vector<std::vector<ClientOrderId>> live_;    // resting IDs per participant, if observed
 };
 
-}  // namespace lob::test
+// A named stream shape plus capacity: the workloads the differential runner cycles through.
+struct Workload {
+  std::string_view name;
+  StreamShape shape;
+  Capacity capacity;
+};
+
+// tight: small limits, so capacity rejects are frequent. roomy: the same flow with the default
+// capacity. deep: mostly resting orders from 50 participants over a 201-tick band, hundreds of
+// live orders on many levels.
+[[nodiscard]] inline std::span<const Workload> standard_workloads() noexcept {
+  static constexpr std::array<Workload, 3> kWorkloads{{
+      {"tight", StreamShape{}, Capacity{.max_live_orders = 20, .max_price_levels = 8}},
+      {"roomy", StreamShape{}, Capacity{}},
+      {"deep",
+       StreamShape{.participants = 50,
+                   .low = 400,
+                   .high = 600,
+                   .max_qty = 100,
+                   .mix = {60, 4, 2, 6, 6, 6, 8, 4}},
+       Capacity{}},
+  }};
+  return kWorkloads;
+}
+
+}  // namespace lob

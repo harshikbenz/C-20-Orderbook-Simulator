@@ -3,9 +3,11 @@
 #include <array>
 #include <filesystem>
 #include <istream>
+#include <new>
 #include <optional>
 #include <ostream>
 #include <string>
+#include <type_traits>
 #include <utility>
 #include <vector>
 
@@ -14,13 +16,14 @@
 #include "lob/codec.hpp"
 #include "lob/hash.hpp"
 #include "lob/journal.hpp"
+#include "lob/pooled_book.hpp"
 #include "lob/reference_book.hpp"
 #include "lob/snapshot_io.hpp"
 
 namespace lob {
 namespace {
 
-constexpr std::array<std::string_view, 1> kEngines{"reference"};
+constexpr std::array<std::string_view, 2> kEngines{"reference", "pooled"};
 
 struct BufferSink {
   std::vector<Event> events;
@@ -160,8 +163,24 @@ ReplaySummary failure(ReplayStatus status, std::string message) {
 }
 
 std::optional<std::string> unknown_engine(const std::string& engine) {
-  if (engine == kEngines[0]) return std::nullopt;
-  return "unknown engine '" + engine + "' (available: reference)";
+  std::string names;
+  for (const std::string_view name : kEngines) {
+    if (engine == name) return std::nullopt;
+    names += (names.empty() ? "" : ", ") + std::string(name);
+  }
+  return "unknown engine '" + engine + "' (available: " + names + ")";
+}
+
+// Calls run(std::type_identity<Book>{}) for the engine `name` names (already checked).
+template <class Run>
+ReplaySummary with_engine(const std::string& name, const Run& run) {
+  try {
+    if (name == "pooled") return run(std::type_identity<PooledBook>{});
+    return run(std::type_identity<ReferenceBook>{});
+  } catch (const std::bad_alloc&) {
+    return failure(ReplayStatus::InputError,
+                   "the " + name + " engine could not allocate memory for the configured capacity");
+  }
 }
 
 // Opens the expected events file; on failure returns the message.
@@ -248,29 +267,31 @@ ReplaySummary replay(std::istream& commands, const ReplayOptions& options) {
     journal.emplace(*options.journal_out, JournalHeader{.config = config});
   }
 
-  ReferenceBook book(config);
-  Replayer replayer(std::move(setup));
-  SnapshotWriter snapshots(options, config);
-  const auto next = [&]() -> std::optional<Envelope> {
-    try {
-      return reader->next();
-    } catch (const CodecError& error) {
-      replayer.fail(ReplayStatus::InputError, std::string("commands: ") + error.what());
-      return std::nullopt;
-    }
-  };
-  // Write-ahead: the journal holds each command before the engine applies it.
-  const auto before = [&](const Envelope& envelope) {
-    if (!journal || journal->append(envelope)) return true;
-    replayer.fail(ReplayStatus::OutputError, "could not write the journal");
-    return false;
-  };
-  const auto after = [&](const ReferenceBook& b, const Envelope& envelope) {
-    return snapshots.after(b, envelope.seq, replayer);
-  };
-  replayer.run(book, next, before, after);
-  snapshots.finish(book, replayer.summary().last_seq, replayer);
-  return replayer.finish(book);
+  return with_engine(options.engine, [&]<OrderBook Book>(std::type_identity<Book> /*engine*/) {
+    Book book(config);
+    Replayer replayer(std::move(setup));
+    SnapshotWriter snapshots(options, config);
+    const auto next = [&]() -> std::optional<Envelope> {
+      try {
+        return reader->next();
+      } catch (const CodecError& error) {
+        replayer.fail(ReplayStatus::InputError, std::string("commands: ") + error.what());
+        return std::nullopt;
+      }
+    };
+    // Write-ahead: the journal holds each command before the engine applies it.
+    const auto before = [&](const Envelope& envelope) {
+      if (!journal || journal->append(envelope)) return true;
+      replayer.fail(ReplayStatus::OutputError, "could not write the journal");
+      return false;
+    };
+    const auto after = [&](const Book& b, const Envelope& envelope) {
+      return snapshots.after(b, envelope.seq, replayer);
+    };
+    replayer.run(book, next, before, after);
+    snapshots.finish(book, replayer.summary().last_seq, replayer);
+    return replayer.finish(book);
+  });
 }
 
 namespace {
@@ -359,20 +380,20 @@ ReplaySummary recover(std::istream& journal, const RecoverOptions& options) {
   setup.skip_expected_through = snapshot ? snapshot->last_event_seq : 0;
   if (options.events_out != nullptr) write_event_header(*options.events_out);
 
-  ReferenceBook book = snapshot ? ReferenceBook(config, *snapshot) : ReferenceBook(config);
-  Replayer replayer(std::move(setup));
-  RecoverySource source(*reader, start, replayer);
-  const auto next = [&source] { return source.next(); };
-  const auto before = [](const Envelope& /*envelope*/) { return true; };
-  const auto after = [](const ReferenceBook& /*book*/, const Envelope& /*envelope*/) {
-    return true;
-  };
-  replayer.run(book, next, before, after);
-  ReplaySummary summary = replayer.finish(book);
-  summary.snapshot_seq = start;
-  summary.skipped = source.skipped();
-  summary.discarded_tail = reader->discarded();
-  return summary;
+  return with_engine(options.engine, [&]<OrderBook Book>(std::type_identity<Book> /*engine*/) {
+    Book book = snapshot ? Book(config, *snapshot) : Book(config);
+    Replayer replayer(std::move(setup));
+    RecoverySource source(*reader, start, replayer);
+    const auto next = [&source] { return source.next(); };
+    const auto before = [](const Envelope& /*envelope*/) { return true; };
+    const auto after = [](const Book& /*book*/, const Envelope& /*envelope*/) { return true; };
+    replayer.run(book, next, before, after);
+    ReplaySummary summary = replayer.finish(book);
+    summary.snapshot_seq = start;
+    summary.skipped = source.skipped();
+    summary.discarded_tail = reader->discarded();
+    return summary;
+  });
 }
 
 }  // namespace lob

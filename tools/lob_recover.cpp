@@ -32,7 +32,7 @@ constexpr std::string_view kUsage =
     "  --expect FILE           the uninterrupted run's events; events up to the snapshot are\n"
     "                          skipped and the rest must match\n"
     "  --events FILE           write the recovered events to FILE ('-' for stdout)\n"
-    "  --engine NAME           engine to run (default: reference)\n"
+    "  --engine NAME           reference (default) or pooled\n"
     "  --check-invariants      run the engine's full self-check after every command (slow)\n"
     "\n"
     "Exit codes: 0 ok, 1 mismatch, 2 usage error, 3 input error, 4 output error,\n"

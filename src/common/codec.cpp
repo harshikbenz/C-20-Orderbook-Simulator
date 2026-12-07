@@ -166,10 +166,12 @@ Event parse_event_row(std::string_view row, std::size_t line) {
   return parse_event_at(row, Position{line, CodecError::kUnknownOffset});
 }
 
-std::string format_command_row(const Envelope& envelope) {
+namespace {
+
+std::string command_row(const Envelope& envelope, RowBuilder::Unknown unknown) {
   std::string out;
   out.reserve(96);
-  RowBuilder row(out);
+  RowBuilder row(out, unknown);
   row.number(envelope.seq);
   row.number(envelope.exchange_time);
   row.token(kind_of(envelope.command));
@@ -210,6 +212,23 @@ std::string format_command_row(const Envelope& envelope) {
              },
              envelope.command);
   return out;
+}
+
+}  // namespace
+
+std::string format_command_row(const Envelope& envelope) {
+  return command_row(envelope, RowBuilder::Unknown::Throw);
+}
+
+std::string describe_command_row(const Envelope& envelope) {
+  return command_row(envelope, RowBuilder::Unknown::Show);
+}
+
+bool has_text_form(const Envelope& envelope) noexcept {
+  const auto* order = std::get_if<NewOrder>(&envelope.command);
+  return order == nullptr ||
+         (to_token(order->side).has_value() && to_token(order->type).has_value() &&
+          to_token(order->tif).has_value());
 }
 
 void write_command_header(std::ostream& out, const CommandFileHeader& header) {

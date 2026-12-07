@@ -12,13 +12,17 @@
 #include <streambuf>
 #include <string>
 #include <system_error>
+#include <utility>
 #include <vector>
 
 #include "lob/canonical.hpp"
 #include "lob/codec.hpp"
+#include "lob/differential.hpp"
 #include "lob/journal.hpp"
+#include "lob/pooled_book.hpp"
 #include "lob/replay.hpp"
 #include "lob/snapshot_io.hpp"
+#include "lob/stream_generator.hpp"
 
 namespace lob {
 namespace {
@@ -288,6 +292,67 @@ TEST(Replay, ACommandThatCannotBeJournaledIsNotApplied) {
   EXPECT_EQ(s.commands, 3U);
   EXPECT_EQ(s.last_seq, 3U);
   EXPECT_EQ(s.state_hash, expected.state_hash) << "command 4 changed the book without a record";
+}
+
+// Snapshots and journals are engine-neutral: a run written by either engine recovers, from any
+// snapshot, on either engine to the same events and final state. Generated streams, so the
+// snapshots hold deep books, partially filled orders and (on the tight workload) a full pool.
+TEST(Recover, EitherEngineRestartsTheOthersRun) {
+  constexpr std::uint64_t kCommands = 1'500;
+  constexpr std::uint64_t kEvery = 250;
+  for (const Workload& workload : standard_workloads()) {
+    const EngineConfig config = stream_config(workload.shape, workload.capacity);
+    const DiffResult generated = diff_generated<PooledBook>(workload, 7, kCommands + 200);
+    ASSERT_FALSE(generated.divergence.has_value()) << generated.divergence->what;
+    // Files cannot hold the generator's out-of-range enum values; drop those commands.
+    std::vector<Envelope> writable;
+    for (const Envelope& envelope : generated.commands) {
+      if (has_text_form(envelope)) writable.push_back(envelope);
+    }
+    writable = renumbered(std::move(writable));
+    ASSERT_GE(writable.size(), kCommands);
+    writable.resize(kCommands);
+    std::ostringstream csv;
+    write_command_header(csv, CommandFileHeader{.instrument = config.instrument});
+    for (const Envelope& envelope : writable) write_command(csv, envelope);
+
+    for (const std::string writer : {"reference", "pooled"}) {
+      const TempDir dir("recover_cross_" + std::string(workload.name) + "_" + writer);
+      std::istringstream commands(csv.str());
+      std::ostringstream journal;
+      std::ostringstream events;
+      ReplayOptions options;
+      options.engine = writer;
+      options.capacity = config.capacity;
+      options.journal_out = &journal;
+      options.events_out = &events;
+      options.snapshot_dir = dir.path();
+      options.snapshot_every = kEvery;
+      const ReplaySummary run = replay(commands, options);
+      ASSERT_EQ(run.status, ReplayStatus::Ok) << run.message;
+      ASSERT_EQ(run.snapshots_written, kCommands / kEvery);
+
+      for (const std::string reader : {"reference", "pooled"}) {
+        for (Seq k = kEvery; k <= kCommands; k += kEvery) {
+          SCOPED_TRACE(std::string(workload.name) + ": " + writer + " run, snapshot " +
+                       std::to_string(k) + ", recovered by " + reader);
+          std::istringstream journal_in(journal.str());
+          std::istringstream expected(events.str());
+          std::ifstream snapshot_in(dir.path() / snapshot_file_name(k), std::ios::binary);
+          RecoverOptions recover_options;
+          recover_options.engine = reader;
+          recover_options.snapshot = &snapshot_in;
+          recover_options.expected_events = &expected;
+          recover_options.check_invariants = true;
+          const ReplaySummary r = recover(journal_in, recover_options);
+          EXPECT_EQ(r.status, ReplayStatus::Ok) << r.message;
+          EXPECT_EQ(r.snapshot_seq, k);
+          EXPECT_EQ(r.commands, kCommands - k);
+          EXPECT_EQ(r.state_hash, run.state_hash);
+        }
+      }
+    }
+  }
 }
 
 TEST(Replay, SnapshotFileNamesSortBySequence) {

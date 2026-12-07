@@ -154,7 +154,8 @@ TEST(Replay, UnknownEngineIsAUsageError) {
   const ReplaySummary s = replay(in, options);
   EXPECT_EQ(s.status, ReplayStatus::UsageError);
   EXPECT_NE(s.message.find("turbo"), std::string::npos);
-  EXPECT_EQ(engine_names().size(), 1U);
+  EXPECT_NE(s.message.find("reference, pooled"), std::string::npos) << s.message;
+  EXPECT_EQ(engine_names().size(), 2U);
 }
 
 TEST(Replay, UnwritableOutputIsAnOutputError) {

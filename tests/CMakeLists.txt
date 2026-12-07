@@ -7,8 +7,10 @@ add_executable(
   unit/test_codec.cpp
   unit/test_journal.cpp
   unit/test_snapshot_io.cpp
+  unit/test_pooled_parts.cpp
   golden/test_golden_fixture.cpp
   golden/test_golden_engine.cpp
+  differential/test_differential.cpp
   engine/test_lifecycle.cpp
   engine/test_random_streams.cpp
   engine/test_restore.cpp
@@ -20,8 +22,16 @@ target_include_directories(lob_tests PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
 target_compile_definitions(lob_tests PRIVATE LOB_FIXTURES_DIR="${PROJECT_SOURCE_DIR}/fixtures")
 lob_set_project_warnings(lob_tests)
 
+# Gate LOB-A11 in its own executable: support/alloc_counter.cpp replaces the global operator new,
+# which would otherwise count allocations made by every other test in the process.
+add_executable(lob_alloc_tests alloc/test_allocations.cpp support/alloc_counter.cpp)
+target_link_libraries(lob_alloc_tests PRIVATE lob::core GTest::gtest_main)
+target_include_directories(lob_alloc_tests PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
+lob_set_project_warnings(lob_alloc_tests)
+
 include(GoogleTest)
 gtest_discover_tests(lob_tests DISCOVERY_MODE PRE_TEST)
+gtest_discover_tests(lob_alloc_tests DISCOVERY_MODE PRE_TEST)
 
 # The lob_replay executable end to end: the golden trace must match, with the pinned hashes.
 add_test(NAME lob_replay_golden
@@ -34,6 +44,24 @@ set_tests_properties(
              "events_hash +0x604429af083dd9ea\nstate_hash +0x57df9149cfe63eb2\nresult +ok")
 add_test(NAME lob_replay_usage_error COMMAND lob_replay --bogus)
 set_tests_properties(lob_replay_usage_error PROPERTIES WILL_FAIL TRUE)
+# The same golden trace through the pooled engine.
+add_test(NAME lob_replay_golden_pooled
+         COMMAND lob_replay ${PROJECT_SOURCE_DIR}/fixtures/golden.csv --engine pooled
+                 --check-invariants --expect ${PROJECT_SOURCE_DIR}/fixtures/expected_events.csv)
+set_tests_properties(
+  lob_replay_golden_pooled
+  PROPERTIES PASS_REGULAR_EXPRESSION
+             "events_hash +0x604429af083dd9ea\nstate_hash +0x57df9149cfe63eb2\nresult +ok")
+
+# Gate LOB-A3: reference and pooled engines agree on results, events and snapshots after every
+# command. The full gate (100 seeds x 10,000 commands) runs in Release; Debug and ASan builds run
+# a smaller slice of the same streams.
+add_test(NAME lob_diff_a3
+         COMMAND lob_diff --seeds $<IF:$<CONFIG:Release>,100,12>
+                 --commands $<IF:$<CONFIG:Release>,10000,2000>)
+set_tests_properties(lob_diff_a3 PROPERTIES PASS_REGULAR_EXPRESSION "result +identical" TIMEOUT 900)
+add_test(NAME lob_diff_usage_error COMMAND lob_diff --engine turbo)
+set_tests_properties(lob_diff_usage_error PROPERTIES WILL_FAIL TRUE)
 
 # The canonical encoding is implemented twice (C++ and Python); this checks they agree.
 find_package(Python3 COMPONENTS Interpreter)

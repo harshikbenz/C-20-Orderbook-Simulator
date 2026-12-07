@@ -21,12 +21,13 @@ Public or synthetic data only. Benchmarks are machine-specific and always state 
 | 0 | Semantics, data contracts, codecs, hashing, RNG, golden fixtures, build/CI | — | **done** |
 | 1 | Reference engine: full order lifecycle, post-only, price band; `lob_replay` | LOB-A1, A2 | **done** |
 | 2 | Invariants, bounded parsing, journal/snapshot, crash recovery, parser fuzzing; `lob_recover` | LOB-A4–A6 | **done** |
-| 3 | Pooled engine, open-addressed index, allocation counter, differential runner + shrinker | LOB-A3–A6, A11 | next |
-| 3b | Tick-ladder engine, three-way differential tests | LOB-A3 | |
+| 3 | Pooled engine, open-addressed index, allocation counter, differential runner + shrinker; `lob_diff` | LOB-A3–A6, A11 | **done** |
+| 3b | Tick-ladder engine, three-way differential tests | LOB-A3 | next |
 | 4 | Simulator: L3 feed + client book, latency, informed flow, market maker, risk, ledger | LOB-A7, A9, A10 | |
 | 5 | Workload matrix, latency histograms, open-loop load, profiling, report, replay viewer | LOB-A8 | |
 
-The full contract is [docs/semantics.md](docs/semantics.md); what is not done yet is in
+The full contract is [docs/semantics.md](docs/semantics.md); how the engines are built, and why,
+is in [docs/design.md](docs/design.md); what is not done yet is in
 [docs/limitations.md](docs/limitations.md).
 
 ## Build and test
@@ -74,6 +75,7 @@ state_hash     0x57df9149cfe63eb2
 result         ok: every event matches fixtures/expected_events.csv
 ```
 
+`--engine pooled` runs the same file on the pooled engine, with the same events and hashes.
 `--events FILE` (or `-` for stdout) writes the canonical events file; `--max-orders`,
 `--max-levels` and `--max-participants` set capacity; `--check-invariants` runs the engine's full
 self-check after every command. Exit codes: 0 ok, 1 events differ from `--expect` (the first
@@ -116,25 +118,62 @@ after it, a sequence gap, a snapshot that does not fit the journal) is an error 
 line and byte offset. The formats and rules are in
 [docs/semantics.md section 14](docs/semantics.md#14-journals-snapshots-and-recovery).
 
+## Compare the engines
+
+`lob_diff` feeds the same commands to the reference engine and the pooled engine. After every
+command their results, every event field and the full snapshot must be identical, and both must
+pass their own self-check. With no arguments it runs gate A3: 100 seeded streams of 10,000
+commands, cycling through three workloads (a tight capacity, the default capacity, a deep book).
+
+```bash
+build/release/lob_diff
+```
+
+```
+engines        reference vs pooled
+workloads      tight, roomy, deep (seed s uses (s-1) mod 3)
+seeds          1..100 x 10000 commands
+commands       1000000
+events         1871927
+rejects        277699
+trades         367902
+peak_orders    729
+result         identical: results, events and snapshots matched after every command
+```
+
+On a difference it prints the first one, shrinks the commands to a 1-minimal list that still
+differs (removing any one command makes the engines agree), and prints that list; `--repro FILE`
+also writes it as a journal for `lob_recover`. `--journal FILE` compares the engines on a recorded
+journal instead. `--seeds`, `--first-seed`, `--commands` and `--workload` select the streams.
+Exit codes: 0 identical, 1 different, 2 usage error, 3 input error, 4 output error.
+
 ## Layout
 
 ```
 include/lob/     types, commands, events, config, snapshot, book concept, codec, journal,
-                 snapshot_io, hash, rng, validation, reference_book, replay
+                 snapshot_io, hash, rng, validation, reference_book, pooled_book, replay,
+                 stream_generator (seeded workloads), differential (runner + shrinker)
+include/lob/pooled/  the pooled engine's order pool and open-addressed ID index
 src/common/      canonical encoding + hashes, bounded text I/O, CSV codec, journal, snapshot
                  validation and files, config and order validation
 src/reference/   the reference matching engine (empty or restored from a snapshot)
-src/tools/       lob::replay and lob::recover, the library cores of the two tools
-tools/           lob_replay and lob_recover command-line front ends
-tests/unit/      types, hash, RNG, config, codec, journal, snapshot files and validation
+src/pooled/      the pooled matching engine
+src/tools/       lob::replay, lob::recover and the differential reports, the library cores of the tools
+tools/           lob_replay, lob_recover and lob_diff command-line front ends
+tests/unit/      types, hash, RNG, config, codec, journal, snapshot files and validation, pool and index
 tests/golden/    golden fixtures are self-consistent (A1 data) and every engine reproduces them (A1)
-tests/engine/    lifecycle edges (A2), random-stream properties, extreme values (A4), restart (A6)
-tests/tools/     lob::replay and lob::recover results and failure paths
-fuzz/            parser fuzz targets (A5), standalone driver, seed corpus, dictionary
-tests/support/   shared harness and the seeded stream generator (reused by Phase 3 diff tests)
+tests/engine/    lifecycle edges (A2), random-stream properties, extreme values (A4), restart (A6);
+                 typed, so every test runs on every engine
+tests/differential/  the runner and shrinker, checked against deliberately broken engines (A3)
+tests/alloc/     zero allocations inside apply() (A11); its own executable, with operator new replaced
+tests/tools/     lob::replay and lob::recover results and failure paths, cross-engine restarts
+fuzz/            parser fuzz targets (A5; the commands target also compares the engines),
+                 standalone driver, seed corpus, dictionary
+tests/support/   shared harness (the list of engines) and the allocation counter
 fixtures/        golden command trace, expected events, pinned hashes
 scripts/         bootstrap.sh, canonical_hash.py (independent check of the hash encoding)
-docs/            semantics (the contract), limitations, per-phase design notes
+docs/            semantics (the contract), design (reference vs pooled), limitations,
+                 per-phase notes
 ```
 
 GoogleTest is fetched at configure time, pinned by SHA-256.

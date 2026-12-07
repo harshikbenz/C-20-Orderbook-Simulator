@@ -21,11 +21,50 @@ built yet. Nothing here should be described as a finished feature.
   not a benchmark contender, and no performance number for it is published.
 - **Not allocation-failure-safe.** Logical capacity (`max_live_orders`, `max_price_levels`) is
   enforced exactly, before any trade. A physical `std::bad_alloc` in the middle of a command would
-  leave the book unspecified. The pooled engine (Phase 3) preallocates and cannot fail this way.
-- **Only one engine to compare against.** Until Phase 3 the reference engine is checked against
-  the hand-written golden trace, hand-written edge cases and generic properties (invariants,
-  quantity conservation, price rules, self-trade prevention), not against an independent
-  implementation. `lob_replay --engine` accepts only `reference`.
+  leave the book unspecified. The pooled engine preallocates and cannot fail this way.
+
+## Pooled engine and differential testing (Phase 3)
+
+- **Memory follows the configured capacity, not the book.** Everything is allocated when the book
+  is built: about 24 MB at the default capacity (100,000 orders), even for an empty book. Half of
+  that is the event buffer, sized for one order sweeping the whole book. The formula is in
+  [design.md](design.md#memory).
+- **Deep level changes cost a shift.** Levels are a sorted array per side with the best price at
+  the end. Adding or removing a level `d` positions behind the best moves `d` entries, so it is
+  O(d), not O(log L). No benchmark yet shows whether that matters (Phase 5).
+- **The ID hash is not keyed.** It is fixed and public, so a participant could pick client IDs
+  that collide and lengthen probe runs, slowing lookups near them. Correctness is unaffected and
+  the table cannot overflow (it is sized for the capacity), but the slowdown is not bounded. A
+  keyed hash with a per-book secret would fix it without affecting determinism, since the index
+  order is never observable.
+- **Handle generations are 32 bits.** A stale handle could match again after its slot was reused
+  2^32 times. The engine itself never keeps a handle past its order's release; the generation
+  only makes such a mistake detectable.
+- **No speed claim.** The pooled engine is built for bounded memory and no allocation in
+  `apply()`. Whether it is faster than the reference engine is not measured until Phase 5.
+- **What the allocation test covers.** It replaces the global `operator new` and `delete` (every
+  form), so it runs in its own test executable, and counts only inside `apply()`: building a book,
+  `snapshot()` and `check_invariants()` allocate by design. Memory obtained by calling `malloc`
+  directly would not be counted; the engine has no such call.
+- **The engines share their field validation.** Both call the same functions in
+  `lob/validation.hpp`, so the differential test cannot catch a bug there. The golden trace and
+  the lifecycle tests, written by hand from the contract, cover those checks instead. Matching,
+  resting, cancelling, replacing, capacity and restore are written separately in each engine.
+- **Differential coverage is as good as the generator.** The streams come from a seeded
+  generator with three workloads (tight capacity, default capacity, deep book) and a fixed mix
+  of order types, cancels, reduces, replaces and malformed commands. Behaviour that the generator
+  rarely produces is compared rarely. The fuzz target adds arbitrary parsed command files.
+- **Smaller A3 runs outside release.** `ctest` in the `debug` and `asan` presets runs 12 seeds ×
+  2,000 commands to stay fast. The full gate (100 seeds × 10,000) runs in the `release` preset,
+  locally and in both release CI jobs.
+- **Some repros cannot be written.** The generator also produces enum values outside their
+  enumerators, which only the in-memory API can carry and no file format can hold. If a shrunk
+  difference contains one, `lob_diff` prints the commands (showing the value as `?3`) and says the
+  `--repro` file was not written.
+- **The shrinker compares state once.** While shrinking, events are compared after every command
+  but snapshots only at the end. Every list it keeps really differs. It could miss a smaller list
+  whose state differs midway and agrees again by the end; the list it returns is 1-minimal for
+  the end-state check.
 
 ## Journal, snapshots and recovery (Phase 2)
 
@@ -59,10 +98,13 @@ built yet. Nothing here should be described as a finished feature.
   budget, not a long campaign. Apple clang ships no libFuzzer, so locally and in the other CI jobs
   the targets link a deterministic mutation driver (`fuzz/standalone_main.cpp`, 20,000 inputs per
   `ctest` run, under ASan + UBSan in the `asan` preset) that has no coverage feedback.
+- **The commands target is also a differential test.** Each parsed command goes to both engines,
+  which must agree on results, events and snapshots. It uses a small capacity (16 orders, 8
+  levels) so capacity rejects are reachable, which means it rarely builds a deep book.
 
-## Not built yet (as of Phase 2)
+## Not built yet (as of Phase 3)
 
-- No pooled or ladder engine, differential runner, or allocation counting (Phases 3 and 3b).
+- No tick-ladder engine or three-way differential test (Phase 3b).
 - No simulator, market-data feed, strategy, risk checks, or ledger (Phase 4).
 - No benchmarks, profiling, or report (Phase 5).
 

@@ -93,6 +93,11 @@ class EventReader {
 // outside its enumerators, which the text format cannot represent (the binary codec can).
 [[nodiscard]] std::string format_command_row(const Envelope& envelope);
 [[nodiscard]] std::string format_event_row(const Event& event);
+// For messages: format_command_row, except that an enum value with no token is shown as "?<value>"
+// (which no parser accepts) instead of throwing.
+[[nodiscard]] std::string describe_command_row(const Envelope& envelope);
+// False exactly when format_command_row would throw.
+[[nodiscard]] bool has_text_form(const Envelope& envelope) noexcept;
 
 void write_command_header(std::ostream& out, const CommandFileHeader& header);
 void write_command(std::ostream& out, const Envelope& envelope);

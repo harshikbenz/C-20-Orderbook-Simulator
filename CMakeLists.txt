@@ -40,14 +40,16 @@ add_library(
   src/common/snapshot_io.cpp
   src/common/text_io.cpp
   src/common/validation.cpp
+  src/pooled/book.cpp
   src/reference/book.cpp
+  src/tools/differential.cpp
   src/tools/replay.cpp)
 add_library(lob::core ALIAS lob_core)
 target_include_directories(lob_core PUBLIC ${PROJECT_SOURCE_DIR}/include)
 target_compile_features(lob_core PUBLIC cxx_std_20)
 lob_set_project_warnings(lob_core)
 
-foreach(tool lob_replay lob_recover)
+foreach(tool lob_replay lob_recover lob_diff)
   add_executable(${tool} tools/${tool}.cpp)
   target_link_libraries(${tool} PRIVATE lob::core)
   lob_set_project_warnings(${tool})

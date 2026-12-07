@@ -287,6 +287,31 @@ TEST(EventCodec, WriterRefusesValuesTheTextFormatCannotHold) {
   EXPECT_THROW((void)format_event_row(event), std::invalid_argument);
 }
 
+// The in-memory API can carry enum values no file can; messages still need to show them.
+TEST(CommandCodec, OutOfRangeEnumsCanBeShownButNotWritten) {
+  NewOrder order{.participant = 7,
+                 .cl_id = 3,
+                 .side = static_cast<Side>(3),
+                 .type = OrderType::Limit,
+                 .tif = static_cast<Tif>(0),
+                 .post_only = false,
+                 .price = 101,
+                 .qty = 5};
+  const Envelope bad{.seq = 4, .exchange_time = 4000, .command = order};
+  EXPECT_FALSE(has_text_form(bad));
+  EXPECT_THROW((void)format_command_row(bad), std::invalid_argument);
+  // Tif 0 is "unset", which files hold as an empty field; side 3 has no text at all.
+  EXPECT_EQ(describe_command_row(bad), "4,4000,NEW,7,3,,?3,LMT,,0,101,5");
+
+  order.side = Side::Buy;
+  const Envelope good{.seq = 4, .exchange_time = 4000, .command = order};
+  EXPECT_TRUE(has_text_form(good));
+  EXPECT_EQ(describe_command_row(good), format_command_row(good));
+  EXPECT_EQ(parse_command_row(format_command_row(good)), good);
+  const Envelope cancel{.seq = 5, .exchange_time = 5000, .command = Cancel{7, 3}};
+  EXPECT_TRUE(has_text_form(cancel));
+}
+
 TEST(EventReader, ReadsHeaderAndRows) {
   std::istringstream in("#lob-events,v1\n" + std::string(kEventColumns) +
                         "\n1,1,ACK,NEW,1,1,1,S,101,5,5,0,0,0,0,,\n");

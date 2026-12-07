@@ -14,8 +14,8 @@
 #include <utility>
 
 #include "lob/canonical.hpp"
+#include "lob/stream_generator.hpp"
 #include "support/harness.hpp"
-#include "support/stream_generator.hpp"
 
 namespace lob::test {
 namespace {
