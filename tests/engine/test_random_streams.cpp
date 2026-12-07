@@ -75,7 +75,9 @@ void expect_top_matches(const TopOfBook& top, const Snapshot& s) {
     expected.ask_qty = depth(s.asks.front());
   }
   EXPECT_EQ(top, expected);
-  if (!s.bids.empty() && !s.asks.empty()) EXPECT_LT(top.bid_price, top.ask_price) << "crossed";
+  if (!s.bids.empty() && !s.asks.empty()) {
+    EXPECT_LT(top.bid_price, top.ask_price) << "crossed";
+  }
 }
 
 void account(const Event& e, std::map<LineageKey, Lineage>& ledger) {

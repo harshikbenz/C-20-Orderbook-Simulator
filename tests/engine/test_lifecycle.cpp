@@ -17,17 +17,15 @@ namespace {
 using enum EventType;
 using EventTypes = std::vector<EventType>;
 
+// Each test builds its own Harness (default instrument unless it needs another).
 template <class Book>
-class Lifecycle : public ::testing::Test {
- protected:
-  Harness<Book> h;
-};
+class Lifecycle : public ::testing::Test {};
 TYPED_TEST_SUITE(Lifecycle, Engines);
 
 // ---- section 5: validation order -------------------------------------------------------------
 
 TYPED_TEST(Lifecycle, NewOrderChecksRunInTheDocumentedOrder) {
-  auto& h = this->h;
+  Harness<TypeParam> h;
   struct Case {
     const char* what;
     NewOrder order;  // cl_id is filled in below
@@ -92,7 +90,7 @@ TYPED_TEST(Lifecycle, PriceBandAndMaxQtyAreInclusive) {
 }
 
 TYPED_TEST(Lifecycle, RejectEventCarriesTheCommandIdentity) {
-  auto& h = this->h;
+  Harness<TypeParam> h;
   using enum RejectCode;
   EXPECT_EQ(h.send(buy(3, 9, 100, 0)).events, (std::vector<Event>{{.event_seq = 1,
                                                                    .cmd_seq = 1,
@@ -127,7 +125,7 @@ TYPED_TEST(Lifecycle, RejectEventCarriesTheCommandIdentity) {
 }
 
 TYPED_TEST(Lifecycle, RejectsNeverChangeLiquidity) {
-  auto& h = this->h;
+  Harness<TypeParam> h;
   using enum RejectCode;
   h.send(buy(1, 1, 100, 5));
   h.send(sell(2, 1, 105, 5));
@@ -149,7 +147,7 @@ TYPED_TEST(Lifecycle, RejectsNeverChangeLiquidity) {
 // ---- section 2: client order IDs ---------------------------------------------------------------
 
 TYPED_TEST(Lifecycle, ClientIdIsConsumedEvenWhenTheCommandIsRejectedLater) {
-  auto& h = this->h;
+  Harness<TypeParam> h;
   EXPECT_TRUE(h.send(buy(1, 5, 100, 0)).rejected_with(RejectCode::InvalidQty));
   EXPECT_TRUE(h.send(buy(1, 5, 100, 1)).rejected_with(RejectCode::DuplicateClientOrderId));
   EXPECT_TRUE(h.send(buy(1, 4, 100, 1)).rejected_with(RejectCode::DuplicateClientOrderId));
@@ -158,7 +156,7 @@ TYPED_TEST(Lifecycle, ClientIdIsConsumedEvenWhenTheCommandIsRejectedLater) {
 }
 
 TYPED_TEST(Lifecycle, InvalidParticipantAndDuplicateDoNotMoveTheMark) {
-  auto& h = this->h;
+  Harness<TypeParam> h;
   using enum RejectCode;
   EXPECT_TRUE(h.send(buy(1, 10, 100, 1)).applied());
   EXPECT_TRUE(h.send(buy(1, 10, 100, 1)).rejected_with(DuplicateClientOrderId));
@@ -172,7 +170,7 @@ TYPED_TEST(Lifecycle, InvalidParticipantAndDuplicateDoNotMoveTheMark) {
 }
 
 TYPED_TEST(Lifecycle, ClientIdZeroIsAlwaysADuplicate) {
-  auto& h = this->h;
+  Harness<TypeParam> h;
   EXPECT_TRUE(h.send(buy(1, 0, 100, 1)).rejected_with(RejectCode::DuplicateClientOrderId));
   EXPECT_TRUE(h.send(buy(1, 1, 100, 1)).applied());
   EXPECT_TRUE(h.send(replace(1, 1, 0, 100, 1)).rejected_with(RejectCode::DuplicateClientOrderId));
@@ -180,7 +178,7 @@ TYPED_TEST(Lifecycle, ClientIdZeroIsAlwaysADuplicate) {
 }
 
 TYPED_TEST(Lifecycle, ClientIdsArePerParticipant) {
-  auto& h = this->h;
+  Harness<TypeParam> h;
   EXPECT_TRUE(h.send(buy(1, 1, 100, 1)).applied());
   EXPECT_TRUE(h.send(buy(2, 1, 100, 2)).applied());
   EXPECT_EQ(bids(h), "100{1/1x1,2/1x2}");
@@ -193,7 +191,7 @@ TYPED_TEST(Lifecycle, ClientIdsArePerParticipant) {
 // ---- section 6: matching and report order ----------------------------------------------------
 
 TYPED_TEST(Lifecycle, TradesAtTheMakerPriceAndReportsEveryField) {
-  auto& h = this->h;
+  Harness<TypeParam> h;
   EXPECT_EQ(h.send(sell(1, 1, 101, 5)).events, (std::vector<Event>{
                                                    {.event_seq = 1,
                                                     .cmd_seq = 1,
@@ -252,7 +250,7 @@ TYPED_TEST(Lifecycle, TradesAtTheMakerPriceAndReportsEveryField) {
 }
 
 TYPED_TEST(Lifecycle, SweepsLevelsBestFirstAndFifoWithinALevel) {
-  auto& h = this->h;
+  Harness<TypeParam> h;
   h.send(sell(1, 1, 101, 2));  // order 1
   h.send(sell(2, 1, 101, 3));  // order 2
   h.send(sell(3, 1, 102, 4));  // order 3
@@ -276,7 +274,7 @@ TYPED_TEST(Lifecycle, SweepsLevelsBestFirstAndFifoWithinALevel) {
 }
 
 TYPED_TEST(Lifecycle, SellSideIsSymmetricAndRemainderRestsAtTheTail) {
-  auto& h = this->h;
+  Harness<TypeParam> h;
   h.send(buy(1, 1, 99, 2));   // order 1
   h.send(buy(2, 1, 100, 3));  // order 2
   const Result r = h.send(sell(3, 1, 99, 10));
@@ -295,7 +293,7 @@ TYPED_TEST(Lifecycle, SellSideIsSymmetricAndRemainderRestsAtTheTail) {
 }
 
 TYPED_TEST(Lifecycle, FullyFilledOrdersEmitNeitherRestedNorExpired) {
-  auto& h = this->h;
+  Harness<TypeParam> h;
   h.send(sell(1, 1, 101, 10));
   EXPECT_EQ(h.send(buy(2, 1, 101, 4)).types(), (EventTypes{Ack, Trade}));
   EXPECT_EQ(h.send(buy(2, 2, 101, 3, Tif::Ioc)).types(), (EventTypes{Ack, Trade}));
@@ -305,7 +303,7 @@ TYPED_TEST(Lifecycle, FullyFilledOrdersEmitNeitherRestedNorExpired) {
 }
 
 TYPED_TEST(Lifecycle, MarketOrderOnAnEmptyBookExpiresInFull) {
-  auto& h = this->h;
+  Harness<TypeParam> h;
   EXPECT_EQ(h.send(market(1, 1, Side::Sell, 7)).events, (std::vector<Event>{
                                                             {.event_seq = 1,
                                                              .cmd_seq = 1,
@@ -334,7 +332,7 @@ TYPED_TEST(Lifecycle, MarketOrderOnAnEmptyBookExpiresInFull) {
 }
 
 TYPED_TEST(Lifecycle, MarketOrderSweepsRegardlessOfPrice) {
-  auto& h = this->h;
+  Harness<TypeParam> h;
   h.send(sell(1, 1, 101, 1));
   h.send(sell(2, 1, 900, 1));
   const Result r = h.send(market(3, 1, Side::Buy, 5));
@@ -346,7 +344,7 @@ TYPED_TEST(Lifecycle, MarketOrderSweepsRegardlessOfPrice) {
 }
 
 TYPED_TEST(Lifecycle, IocRemainderExpires) {
-  auto& h = this->h;
+  Harness<TypeParam> h;
   h.send(sell(1, 1, 101, 2));
   const Result miss = h.send(buy(2, 1, 100, 4, Tif::Ioc));
   ASSERT_EQ(miss.types(), (EventTypes{Ack, Expired}));
@@ -364,7 +362,7 @@ TYPED_TEST(Lifecycle, IocRemainderExpires) {
 // ---- section 6: self-trade prevention ----------------------------------------------------------
 
 TYPED_TEST(Lifecycle, SelfTradeAgainstTheFirstMakerExpiresTheWholeOrder) {
-  auto& h = this->h;
+  Harness<TypeParam> h;
   h.send(sell(1, 1, 101, 5));
   const Result r = h.send(buy(1, 2, 101, 3));  // GTC, but a self-trade remainder never rests
   ASSERT_EQ(r.types(), (EventTypes{Ack, Expired}));
@@ -385,7 +383,7 @@ TYPED_TEST(Lifecycle, SelfTradeAgainstTheFirstMakerExpiresTheWholeOrder) {
 }
 
 TYPED_TEST(Lifecycle, SelfTradeStopsAfterEarlierFillsWhichStand) {
-  auto& h = this->h;
+  Harness<TypeParam> h;
   h.send(sell(2, 1, 101, 2));
   h.send(sell(1, 1, 101, 5));
   const Result r = h.send(buy(1, 2, 101, 4));
@@ -399,7 +397,7 @@ TYPED_TEST(Lifecycle, SelfTradeStopsAfterEarlierFillsWhichStand) {
 }
 
 TYPED_TEST(Lifecycle, SelfTradeNeverTradesThroughToAWorsePrice) {
-  auto& h = this->h;
+  Harness<TypeParam> h;
   h.send(sell(1, 1, 101, 5));
   h.send(sell(2, 1, 102, 5));
   EXPECT_EQ(h.send(buy(1, 2, 102, 3)).types(), (EventTypes{Ack, Expired}));
@@ -407,7 +405,7 @@ TYPED_TEST(Lifecycle, SelfTradeNeverTradesThroughToAWorsePrice) {
 }
 
 TYPED_TEST(Lifecycle, PostOnlyRestsOrRejectsOnPriceAlone) {
-  auto& h = this->h;
+  Harness<TypeParam> h;
   using enum RejectCode;
   h.send(sell(1, 1, 101, 5));
   EXPECT_EQ(h.send(limit(2, 1, Side::Buy, 100, 5, Tif::Gtc, true)).types(),
@@ -428,7 +426,7 @@ TYPED_TEST(Lifecycle, PostOnlyRestsOrRejectsOnPriceAlone) {
 // ---- sections 5 and 8: cancel and reduce -------------------------------------------------------
 
 TYPED_TEST(Lifecycle, CancelRemovesTheOrderAndItsEmptyLevel) {
-  auto& h = this->h;
+  Harness<TypeParam> h;
   h.send(buy(1, 1, 100, 5));
   EXPECT_EQ(h.send(cancel(1, 1)).events, (std::vector<Event>{{.event_seq = 3,
                                                               .cmd_seq = 2,
@@ -447,7 +445,7 @@ TYPED_TEST(Lifecycle, CancelRemovesTheOrderAndItsEmptyLevel) {
 }
 
 TYPED_TEST(Lifecycle, CommandsOnDeadOrForeignOrdersAreUnknown) {
-  auto& h = this->h;
+  Harness<TypeParam> h;
   using enum RejectCode;
   h.send(buy(1, 1, 100, 5));
   h.send(sell(2, 1, 100, 5));  // fills order 1 completely
@@ -471,7 +469,7 @@ TYPED_TEST(Lifecycle, CommandsOnDeadOrForeignOrdersAreUnknown) {
 }
 
 TYPED_TEST(Lifecycle, ReduceKeepsTimePriority) {
-  auto& h = this->h;
+  Harness<TypeParam> h;
   h.send(sell(1, 1, 101, 5));  // order 1
   h.send(sell(2, 1, 101, 5));  // order 2
   EXPECT_EQ(h.send(reduce(1, 1, 2)).events, (std::vector<Event>{{.event_seq = 5,
@@ -495,7 +493,7 @@ TYPED_TEST(Lifecycle, ReduceKeepsTimePriority) {
 }
 
 TYPED_TEST(Lifecycle, ReduceToZeroIsACancel) {
-  auto& h = this->h;
+  Harness<TypeParam> h;
   h.send(sell(1, 1, 101, 5));
   EXPECT_EQ(h.send(reduce(1, 1, 0)).events,
             (std::vector<Event>{{.event_seq = 3,
@@ -514,7 +512,7 @@ TYPED_TEST(Lifecycle, ReduceToZeroIsACancel) {
 }
 
 TYPED_TEST(Lifecycle, ReduceRejects) {
-  auto& h = this->h;
+  Harness<TypeParam> h;
   using enum RejectCode;
   h.send(sell(1, 1, 101, 5));
   EXPECT_TRUE(h.send(reduce(1, 1, 5)).rejected_with(ReduceNotSmaller));
@@ -528,7 +526,7 @@ TYPED_TEST(Lifecycle, ReduceRejects) {
 // ---- sections 5 and 8: replace -----------------------------------------------------------------
 
 TYPED_TEST(Lifecycle, ReplaceLosesPriorityAndTakesANewOrderId) {
-  auto& h = this->h;
+  Harness<TypeParam> h;
   h.send(sell(1, 1, 101, 5));  // order 1
   h.send(sell(2, 1, 101, 5));  // order 2
   EXPECT_EQ(h.send(replace(1, 1, 2, 101, 5)).events, (std::vector<Event>{
@@ -574,7 +572,7 @@ TYPED_TEST(Lifecycle, ReplaceLosesPriorityAndTakesANewOrderId) {
 }
 
 TYPED_TEST(Lifecycle, ReplaceToACrossingPriceTrades) {
-  auto& h = this->h;
+  Harness<TypeParam> h;
   h.send(buy(1, 1, 100, 5));
   h.send(sell(2, 1, 102, 3));
   const Result r = h.send(replace(1, 1, 2, 102, 5));
@@ -587,7 +585,7 @@ TYPED_TEST(Lifecycle, ReplaceToACrossingPriceTrades) {
 }
 
 TYPED_TEST(Lifecycle, ReplaceCanSelfTradeExpireAfterTheOldOrderIsGone) {
-  auto& h = this->h;
+  Harness<TypeParam> h;
   h.send(buy(1, 1, 100, 5));
   h.send(sell(1, 2, 102, 4));
   const Result r = h.send(replace(1, 1, 3, 102, 5));
@@ -599,7 +597,7 @@ TYPED_TEST(Lifecycle, ReplaceCanSelfTradeExpireAfterTheOldOrderIsGone) {
 }
 
 TYPED_TEST(Lifecycle, RejectedReplaceLeavesTheOldOrderUntouched) {
-  auto& h = this->h;
+  Harness<TypeParam> h;
   using enum RejectCode;
   h.send(sell(1, 1, 101, 5));
   h.send(buy(2, 1, 99, 5));
@@ -685,7 +683,7 @@ TYPED_TEST(Lifecycle, ReplaceCountsLevelsAsIfTheOldOrderWereGone) {
 // ---- sections 2 and 5: sequencing and identity -------------------------------------------------
 
 TYPED_TEST(Lifecycle, SequenceErrorsEmitNothingAndChangeNothing) {
-  auto& h = this->h;
+  Harness<TypeParam> h;
   const Command order = buy(1, 1, 100, 1);
   EXPECT_EQ(h.send_envelope(Envelope{2, 0, order}).status.status, ApplyStatus::SequenceError);
   EXPECT_EQ(h.send_envelope(Envelope{0, 0, order}).status.status, ApplyStatus::SequenceError);
@@ -705,7 +703,7 @@ TYPED_TEST(Lifecycle, SequenceErrorsEmitNothingAndChangeNothing) {
 }
 
 TYPED_TEST(Lifecycle, OrderIdsAndEventSeqsAreContiguous) {
-  auto& h = this->h;
+  Harness<TypeParam> h;
   h.send(buy(1, 1, 100, 1));            // ACK order 1
   h.send(buy(1, 2, 100, 0));            // rejected: no order ID
   h.send(buy(1, 3, 100, 1));            // ACK order 2
@@ -722,7 +720,7 @@ TYPED_TEST(Lifecycle, OrderIdsAndEventSeqsAreContiguous) {
 }
 
 TYPED_TEST(Lifecycle, TopOfBookReportsBestPricesAndTheirDepth) {
-  auto& h = this->h;
+  Harness<TypeParam> h;
   EXPECT_EQ(h.book().top(), TopOfBook{});
   h.send(buy(1, 1, 99, 2));
   h.send(buy(2, 1, 99, 3));

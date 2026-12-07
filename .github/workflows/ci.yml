@@ -28,12 +28,14 @@ jobs:
     env:
       CXX: ${{ matrix.cxx }}
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
+      - uses: actions/checkout@v5
+      - uses: actions/setup-python@v6
         with:
           python-version: "3.12"
       - name: Install pinned build tools
         run: python -m pip install -r requirements-dev.txt
+      - name: Report compiler diagnostics as annotations
+        run: echo "::add-matcher::.github/compiler-problem-matcher.json"
       - name: Configure
         run: cmake --preset ${{ matrix.preset }}
       - name: Build
@@ -46,12 +48,14 @@ jobs:
     env:
       CXX: clang++-18
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
+      - uses: actions/checkout@v5
+      - uses: actions/setup-python@v6
         with:
           python-version: "3.12"
       - name: Install pinned build tools
         run: python -m pip install -r requirements-dev.txt
+      - name: Report compiler diagnostics as annotations
+        run: echo "::add-matcher::.github/compiler-problem-matcher.json"
       - name: clang-format
         run: clang-format --dry-run --Werror $(git ls-files '*.hpp' '*.cpp')
       - name: clang-tidy (library and tool sources)

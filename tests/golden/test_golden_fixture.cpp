@@ -239,7 +239,9 @@ TEST(GoldenFixture, EventStreamFollowsTheReportOrderingRules) {
         break;
       case CommandKind::Replace:
         EXPECT_TRUE(opener == EventType::Replaced || opener == EventType::Reject);
-        if (opener == EventType::Replaced) EXPECT_EQ(events[first + 1].type, EventType::Ack);
+        if (opener == EventType::Replaced) {
+          EXPECT_EQ(events[first + 1].type, EventType::Ack);
+        }
         break;
       case CommandKind::Reduce:
         EXPECT_TRUE(opener == EventType::Reduced || opener == EventType::Cancelled ||
@@ -252,7 +254,9 @@ TEST(GoldenFixture, EventStreamFollowsTheReportOrderingRules) {
     // After an ACK: trades, then at most one RESTED or EXPIRED, which must come last.
     for (std::size_t k = first; k < i; ++k) {
       const EventType t = events[k].type;
-      if (t == EventType::Rested || t == EventType::Expired) EXPECT_EQ(k, i - 1);
+      if (t == EventType::Rested || t == EventType::Expired) {
+        EXPECT_EQ(k, i - 1);
+      }
     }
   }
   EXPECT_EQ(i, events.size()) << "events reference commands that do not exist";
