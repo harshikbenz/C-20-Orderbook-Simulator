@@ -1,0 +1,5 @@
+# Pinned build tooling, installed into .venv by scripts/bootstrap.sh.
+cmake==4.5.1
+ninja==1.13.2
+clang-format==23.1.5
+clang-tidy==23.1.6

@@ -1,0 +1,6 @@
+# Canonical FNV-1a-64 hashes of the golden fixtures (docs/semantics.md section 10).
+# Produced by scripts/canonical_hash.py; checked by tests/golden/test_golden_fixture.cpp and by the
+# canonical_hash_python_crosscheck test. They must be identical on every platform (gate LOB-A10).
+commands=0x481afe4eb75f0bd1
+events=0x604429af083dd9ea
+final_state=0x57df9149cfe63eb2

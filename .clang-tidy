@@ -1,0 +1,35 @@
+# Disabled on purpose:
+#  bugprone-invalid-enum-default-initialization: every enum reserves 0 for "unset" by design
+#    (docs/semantics.md section 3); zero-initialised records mean "not applicable".
+#  misc-multiple-inheritance: flags the standard `overloaded` lambda-visitor idiom.
+#  readability-braces-around-statements, readability-trailing-comma: style, left to clang-format.
+#  modernize-use-designated-initializers: positional init is clear for 2-4 field records.
+#  cppcoreguidelines-pro-bounds-avoid-unchecked-container-access: flags constant indexes into
+#    fixed-size std::array; real bounds bugs are caught by ASan and the hardened tests.
+Checks: >
+  -*,
+  bugprone-*,
+  -bugprone-easily-swappable-parameters,
+  -bugprone-invalid-enum-default-initialization,
+  cert-*,
+  clang-analyzer-*,
+  cppcoreguidelines-*,
+  -cppcoreguidelines-avoid-magic-numbers,
+  -cppcoreguidelines-pro-bounds-constant-array-index,
+  -cppcoreguidelines-pro-bounds-pointer-arithmetic,
+  -cppcoreguidelines-pro-bounds-avoid-unchecked-container-access,
+  misc-*,
+  -misc-include-cleaner,
+  -misc-multiple-inheritance,
+  -misc-non-private-member-variables-in-classes,
+  modernize-*,
+  -modernize-use-designated-initializers,
+  -modernize-use-trailing-return-type,
+  performance-*,
+  readability-*,
+  -readability-braces-around-statements,
+  -readability-identifier-length,
+  -readability-magic-numbers,
+  -readability-trailing-comma
+WarningsAsErrors: ''
+HeaderFilterRegex: '.*/(include|src|apps|tests)/.*'

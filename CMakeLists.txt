@@ -1,0 +1,38 @@
+cmake_minimum_required(VERSION 3.25)
+project(
+  orderbook_lab
+  VERSION 0.1.0
+  DESCRIPTION "Deterministic C++20 limit order book and trading simulator"
+  LANGUAGES CXX)
+
+if(PROJECT_SOURCE_DIR STREQUAL PROJECT_BINARY_DIR)
+  message(FATAL_ERROR "In-source builds are not allowed. Use a preset: cmake --preset debug")
+endif()
+
+set(CMAKE_CXX_STANDARD 20)
+set(CMAKE_CXX_STANDARD_REQUIRED ON)
+set(CMAKE_CXX_EXTENSIONS OFF)
+
+option(LOB_BUILD_TESTS "Build the test suite" ON)
+option(LOB_WARNINGS_AS_ERRORS "Treat compiler warnings as errors" ON)
+option(LOB_SANITIZE "Build everything with AddressSanitizer + UndefinedBehaviorSanitizer" OFF)
+
+# Determinism (docs/semantics.md section 10): never fuse a*b+c into one FMA instruction, so
+# any floating-point code produces the same bits on arm64 (macOS) and x86-64 (Linux CI).
+add_compile_options(-ffp-contract=off)
+
+include(cmake/CompilerWarnings.cmake)
+include(cmake/Sanitizers.cmake)
+
+add_library(lob_core src/common/canonical.cpp src/common/codec.cpp src/common/config.cpp)
+add_library(lob::core ALIAS lob_core)
+target_include_directories(lob_core PUBLIC ${PROJECT_SOURCE_DIR}/include)
+target_compile_features(lob_core PUBLIC cxx_std_20)
+lob_set_project_warnings(lob_core)
+
+if(LOB_BUILD_TESTS)
+  enable_testing()
+  include(cmake/Dependencies.cmake)
+  lob_fetch_googletest()
+  add_subdirectory(tests)
+endif()
