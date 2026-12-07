@@ -1,5 +1,6 @@
 #include "lob/snapshot_io.hpp"
 
+#include <array>
 #include <filesystem>
 #include <fstream>
 #include <istream>

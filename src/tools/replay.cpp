@@ -34,7 +34,7 @@ class Replayer {
  public:
   struct Setup {
     std::ostream* events_out = nullptr;
-    std::optional<EventReader> expected;
+    std::optional<EventReader> expected = std::nullopt;
     EventSeq skip_expected_through = 0;  // expected events at or before this were not re-run
     Seq start_seq = 0;                   // the last command already applied (from a snapshot)
     bool check_invariants = false;

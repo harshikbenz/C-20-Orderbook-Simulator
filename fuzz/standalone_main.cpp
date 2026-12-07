@@ -68,9 +68,12 @@ std::size_t below(Xoshiro256ss& rng, std::size_t n) {
 void mutate(std::string& s, const std::vector<std::string>& corpus, Xoshiro256ss& rng) {
   const std::size_t pos = below(rng, s.size() + 1);
   switch (below(rng, 8)) {
-    case 0:  // flip one bit
-      if (!s.empty()) s[below(rng, s.size())] ^= static_cast<char>(1U << below(rng, 8));
+    case 0: {  // flip one bit
+      if (s.empty()) break;
+      char& c = s[below(rng, s.size())];
+      c = static_cast<char>(c ^ (1 << below(rng, 8)));
       break;
+    }
     case 1:  // overwrite a byte
       if (!s.empty()) s[below(rng, s.size())] = kBytes[below(rng, kBytes.size())];
       break;
