@@ -62,3 +62,42 @@ jobs:
         run: |
           cmake --preset debug -DLOB_BUILD_TESTS=OFF
           clang-tidy -p build/debug --quiet --warnings-as-errors='*' $(git ls-files 'src/*.cpp' 'tools/*.cpp')
+
+  # Gate A5: coverage-guided fuzzing of the parsers under ASan + UBSan. Every push gets a short,
+  # bounded run; the ctest smoke tests cover the same targets on every other job.
+  fuzz:
+    runs-on: ubuntu-24.04
+    env:
+      CXX: clang++-18
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { target: commands, seeds: fixtures/golden.csv }
+          - { target: codec, seeds: fixtures/expected_events.csv }
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-python@v6
+        with:
+          python-version: "3.12"
+      - name: Install pinned build tools
+        run: python -m pip install -r requirements-dev.txt
+      - name: Configure
+        run: cmake --preset fuzz
+      - name: Build
+        run: cmake --build --preset fuzz --target fuzz_${{ matrix.target }}
+      - name: Fuzz for 60 seconds
+        run: |
+          # libFuzzer adds new inputs to the first corpus directory, so fuzz a scratch copy.
+          mkdir -p work/corpus work/artifacts
+          cp fuzz/corpus/${{ matrix.target }}/* ${{ matrix.seeds }} work/corpus/
+          build/fuzz/fuzz/fuzz_${{ matrix.target }} work/corpus \
+            -dict=fuzz/lob.dict -max_len=8192 -max_total_time=60 -timeout=10 \
+            -rss_limit_mb=2048 -print_final_stats=1 -artifact_prefix=work/artifacts/
+      - name: Upload crashing inputs
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: fuzz-${{ matrix.target }}-artifacts
+          path: work/artifacts/
+          if-no-files-found: ignore

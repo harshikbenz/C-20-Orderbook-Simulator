@@ -1,7 +1,10 @@
 #include <gtest/gtest.h>
 
+#include <cstddef>
+#include <istream>
 #include <sstream>
 #include <stdexcept>
+#include <streambuf>
 #include <string>
 #include <utility>
 #include <vector>
@@ -150,20 +153,24 @@ TEST(CommandReader, RejectsBadHeaders) {
       "lot_multiplier=1\n";
   const std::string columns = std::string(kCommandColumns) + "\n";
   const std::vector<std::pair<std::string, std::string>> cases{
-      {"", "line 1: empty file"},
-      {"#lob-events,v1\n" + instrument + columns, "line 1: expected '#lob-commands,v<version>'"},
-      {"#lob-commands,v2\n" + instrument + columns, "line 1: unsupported format version 2"},
-      {"#lob-commands,1\n" + instrument + columns, "line 1: malformed version"},
-      {"#lob-commands,v1\n" + columns, "line 2: expected '#instrument' header line"},
-      {"#lob-commands,v1\n#instrument,symbol=T\n" + columns, "line 2: instrument key 'min_price'"},
+      {"", "line 1 (byte 0): empty file"},
+      {"#lob-events,v1\n" + instrument + columns,
+       "line 1 (byte 0): expected '#lob-commands,v<version>'"},
+      {"#lob-commands,v2\n" + instrument + columns,
+       "line 1 (byte 0): unsupported format version 2"},
+      {"#lob-commands,1\n" + instrument + columns, "line 1 (byte 0): malformed version"},
+      {"#lob-commands,v1\n" + columns, "line 2 (byte 17): expected '#instrument' header line"},
+      {"#lob-commands,v1\n#instrument,symbol=T\n" + columns,
+       "line 2 (byte 17): instrument key 'min_price'"},
       {"#lob-commands,v1\n#instrument,symbol=T,symbol=U\n" + columns, "repeated"},
       {"#lob-commands,v1\n#instrument,symbol=T,colour=red\n" + columns, "unknown instrument key"},
       {"#lob-commands,v1\n#instrument,symbol=T,min_price=5,max_price=4,max_order_qty=1,"
        "tick_value=1,lot_multiplier=1\n" +
            columns,
-       "line 2: invalid instrument: max_price must be >= min_price"},
-      {"#lob-commands,v1\n" + instrument + "seq,time\n", "line 3: column header must be exactly"},
-      {"#lob-commands,v1\n" + instrument, "line 3: missing column header"},
+       "line 2 (byte 17): invalid instrument: max_price must be >= min_price"},
+      {"#lob-commands,v1\n" + instrument + "seq,time\n",
+       "line 3 (byte 111): column header must be exactly"},
+      {"#lob-commands,v1\n" + instrument, "line 3 (byte 111): missing column header"},
   };
   for (const auto& [text, expected] : cases) {
     const std::string message = file_error(text);
@@ -174,18 +181,64 @@ TEST(CommandReader, RejectsBadHeaders) {
 
 TEST(CommandReader, ATruncatedLastLineIsAnErrorNotData) {
   EXPECT_NE(file_error(kHeader + "1,0,NEW,1,1,,B,LMT,GTC,0,50,3\n2,0,CXL,1,1")
-                .find("line 5: truncated line"),
+                .find("line 5 (byte 220): truncated line"),
             std::string::npos);
 }
 
 TEST(CommandReader, BlankLinesAreErrors) {
-  EXPECT_NE(file_error(kHeader + "\n").find("line 4: expected 12 columns, found 1"),
+  EXPECT_NE(file_error(kHeader + "\n").find("line 4 (byte 190): expected 12 columns, found 1"),
             std::string::npos);
 }
 
 TEST(CommandReader, OverlongLinesAreErrors) {
   EXPECT_NE(file_error(kHeader + std::string(kMaxLineLength + 1, '1') + "\n").find("longer than"),
             std::string::npos);
+  EXPECT_EQ(file_error(kHeader + std::string(kMaxLineLength - 12, '1') + ",0,NEW,1,1,,\n")
+                .find("longer than"),
+            std::string::npos)
+      << "a line of exactly kMaxLineLength bytes is allowed";
+}
+
+// A stream of one character, 64 times longer than any allowed line, counting how much of it a
+// reader consumes. It ends rather than being endless so that a reader with no length limit
+// fails this test instead of hanging it.
+class EndlessLine : public std::streambuf {
+ public:
+  explicit EndlessLine(std::string prefix) : prefix_(std::move(prefix)) {}
+  [[nodiscard]] std::size_t served() const { return served_; }
+
+ protected:
+  int_type underflow() override {
+    if (served_ >= prefix_.size() + (64 * kMaxLineLength)) return traits_type::eof();
+    if (served_ < prefix_.size()) {
+      current_ = prefix_[served_];
+    } else {
+      current_ = 'x';
+    }
+    setg(&current_, &current_, &current_ + 1);
+    ++served_;
+    return traits_type::to_int_type(current_);
+  }
+
+ private:
+  std::string prefix_;
+  std::size_t served_ = 0;
+  char current_ = 0;
+};
+
+// Bounded parsing: a line with no end is rejected after at most kMaxLineLength + 2 bytes,
+// instead of being buffered until memory runs out.
+TEST(CommandReader, StopsReadingAnOverlongLineAtTheLimit) {
+  EndlessLine source(kHeader);
+  std::istream in(&source);
+  CommandReader reader(in);
+  try {
+    (void)reader.next();
+    ADD_FAILURE() << "an overlong line was accepted";
+  } catch (const CodecError& error) {
+    EXPECT_NE(std::string(error.what()).find("longer than"), std::string::npos) << error.what();
+  }
+  EXPECT_LE(source.served(), kHeader.size() + kMaxLineLength + 2);
 }
 
 TEST(CommandReader, AcceptsCrlfLineEndings) {

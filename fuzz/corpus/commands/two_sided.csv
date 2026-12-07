@@ -1,0 +1,16 @@
+#lob-commands,v1
+#instrument,symbol=FZ,min_price=1,max_price=200,max_order_qty=1000,tick_value=1,lot_multiplier=1
+seq,time_ns,cmd,participant,cl_id,orig_cl_id,side,type,tif,post_only,price,qty
+1,10,NEW,1,1,,B,LMT,GTC,0,100,5
+2,20,NEW,2,1,,B,LMT,GTC,0,100,3
+3,30,NEW,3,1,,B,LMT,GTC,1,98,7
+4,40,NEW,4,1,,S,LMT,GTC,0,102,2
+5,50,NEW,1,2,,S,LMT,GTC,0,105,4
+6,60,NEW,5,1,,S,LMT,GTC,1,105,1
+7,70,RED,1,1,,,,,,,2
+8,80,RPL,2,2,1,,,,0,101,6
+9,90,NEW,6,1,,S,MKT,IOC,0,0,4
+10,100,NEW,6,2,,B,LMT,IOC,0,103,9
+11,110,CXL,3,1,,,,,,,
+12,120,NEW,7,1,,S,LMT,GTC,0,99,20
+13,130,NEW,7,2,,B,LMT,GTC,0,90,1

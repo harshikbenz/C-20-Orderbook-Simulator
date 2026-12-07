@@ -1,9 +1,13 @@
 #include <gtest/gtest.h>
 
+#include <utility>
+
 #include "lob/book.hpp"
 #include "lob/commands.hpp"
+#include "lob/config.hpp"
 #include "lob/enum_tokens.hpp"
 #include "lob/events.hpp"
+#include "lob/snapshot.hpp"
 #include "lob/types.hpp"
 
 namespace lob {
@@ -66,6 +70,8 @@ TEST(Commands, OppositeSide) {
 
 // The OrderBook concept accepts exactly the shape the engines will have.
 struct ConformingBook {
+  explicit ConformingBook(EngineConfig /*config*/) {}
+  ConformingBook(EngineConfig /*config*/, const Snapshot& /*snapshot*/) {}
   template <EventSink S>
   ApplyResult apply(const Envelope& /*envelope*/, S& /*sink*/) {
     return {};
@@ -82,6 +88,11 @@ struct MissingSnapshot {
 };
 static_assert(OrderBook<ConformingBook>);
 static_assert(!OrderBook<MissingSnapshot>);
+// Recovery needs every engine to be constructible from a snapshot.
+struct NotRestorable : ConformingBook {
+  explicit NotRestorable(EngineConfig config) : ConformingBook(std::move(config)) {}
+};
+static_assert(!OrderBook<NotRestorable>);
 static_assert(EventSink<CountingSink>);
 
 TEST(Concepts, CountingSinkCounts) {

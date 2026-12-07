@@ -35,8 +35,12 @@ namespace lob {
 
 class ReferenceBook {
  public:
-  // Throws std::invalid_argument if validate(config) reports a problem.
+  // An empty book. Throws std::invalid_argument if validate(config) reports a problem.
   explicit ReferenceBook(EngineConfig config);
+  // The book a snapshot describes, rebuilt in its canonical order (the ID index has no observable
+  // order), so snapshot() returns `snapshot` exactly. Throws std::invalid_argument if
+  // validate(snapshot, config) reports a problem; nothing is partially restored.
+  ReferenceBook(EngineConfig config, const Snapshot& snapshot);
 
   // Applies one command, then delivers all of its events to `sink` in order. The sink never
   // observes a half-applied command, so a callback cannot run in the middle of matching.
@@ -114,6 +118,7 @@ class ReferenceBook {
   bool match(Taker& taker);   // returns true if self-trade prevention stopped the order
   void rest(const Taker& taker);
   void remove(Index::iterator entry);
+  void restore_side(Side side, const std::vector<LevelEntry>& levels);
 
   [[nodiscard]] LevelMap& levels_for(Side side) noexcept {
     return side == Side::Buy ? bids_ : asks_;

@@ -4,8 +4,8 @@ This document is the authority for what every engine (reference, pooled, ladder)
 golden fixtures in `fixtures/` and every differential test check against it. Where it departs from
 the original spec (v1.0, 6 Dec 2026), section 13 lists the change and the reason.
 
-Status: Phase 0. Types, codecs, hashing and fixtures are implemented; the matching rules below are
-implemented in Phase 1.
+Status: Phase 2. The matching rules (Phase 1) and the journal, snapshot and recovery rules of
+section 14 (Phase 2) are implemented by the reference engine and checked by `ctest`.
 
 ---
 
@@ -74,11 +74,17 @@ struct Envelope { Seq seq; TimeNs exchange_time; Command command; };
 
 ## 4. Text formats
 
-Both formats are strict: wrong magic, wrong version, a missing or unknown header key, a wrong
-column header, a wrong column count, a non-integer, an out-of-range number, a value in a column that
-must be empty, a blank line, a line over 4096 bytes, or a **last line without its newline** (a
-truncated write) all raise `CodecError` naming the line and column. Nothing is ever skipped.
-Writers emit the canonical form, so read → write reproduces a file byte for byte.
+Every text format (these two, and the journal and snapshot of section 14) is strict: wrong magic,
+wrong version, a missing, unknown or repeated header key, a wrong column header, a wrong column
+count, a non-integer, an out-of-range number, a value in a column that must be empty, a blank line,
+a line over 4096 bytes, or a **last line without its newline** (a truncated write) all raise
+`CodecError`. The message names the line, the byte offset where that line starts, and the column:
+`line 12 (byte 638): truncated record: ...`. Input echoed in a message is quoted with
+non-printable bytes escaped (`'\x00'`) and cut after 40 bytes. Nothing is ever skipped. Writers
+emit the canonical form, so read → write reproduces a file byte for byte.
+
+Parsing is bounded: a reader never holds more than one line of 4096 bytes plus its line ending,
+so an endless or binary input fails after at most 4098 bytes instead of exhausting memory.
 
 **Command file** (`fixtures/golden.csv`):
 
@@ -103,7 +109,8 @@ and are answered with a `REJECT` event, which the journal records.
 `event_seq,cmd_seq,type,cmd,participant,cl_id,order_id,side,price,qty,leaves,other_participant,other_cl_id,other_order_id,other_leaves,reason,reject`.
 Numbers are always written (0 when not applicable); enum columns are empty when unset.
 
-Journals (Phase 2) reuse the command format and add a per-row checksum column.
+The journal (section 14) is this command format plus `#capacity` and `#origin` header lines and a
+checksum column.
 
 ## 5. Validation order
 
@@ -317,3 +324,124 @@ pinned hashes are in `fixtures/golden_hashes.txt`.
 | — | Price band and `QTY_TOO_LARGE` | Real venue rule; makes overflow impossible by construction; bounds the ladder engine |
 | — | Post-only flag on NEW and RPL | The market maker's requotes must never take liquidity by accident |
 | Virtual `IBook` interface | `OrderBook` concept; tools select an engine by name and call a template over it | No virtual dispatch anywhere, so engines are measured on equal terms |
+
+## 14. Journals, snapshots and recovery
+
+A run can be journaled and snapshotted, and after a crash rebuilt from the latest snapshot plus
+the journal records after it. The rebuilt engine continues exactly as the uninterrupted run would
+have: same events, same state hash (gate LOB-A6).
+
+### Configuration limits
+
+A journal or snapshot carries the whole `EngineConfig`, and a reader allocates from it, so the
+capacity has hard upper limits on top of section 5's rules: `max_live_orders` and
+`max_price_levels` at most 2^24, `max_participants` at most 2^16. A file asking for more is
+rejected before anything is allocated. Header lines:
+
+```
+#instrument,symbol=GOLDEN,min_price=1,max_price=10000,max_order_qty=1000000,tick_value=1,lot_multiplier=1
+#capacity,max_live_orders=100000,max_price_levels=10000,max_participants=1024
+```
+
+### Journal
+
+```
+#lob-journal,v1
+#instrument,symbol=GOLDEN,min_price=1,max_price=10000,max_order_qty=1000000,tick_value=1,lot_multiplier=1
+#capacity,max_live_orders=100000,max_price_levels=10000,max_participants=1024
+#origin,seed=0,generator_hash=0x0000000000000000
+seq,time_ns,cmd,participant,cl_id,orig_cl_id,side,type,tif,post_only,price,qty,checksum
+1,1000,NEW,1,1,,S,LMT,GTC,0,101,5,0x1c3031047cb7c2c5
+2,2000,NEW,2,2,,S,LMT,GTC,0,101,4,0xa76fcfa68e2047a4
+```
+
+- **Write-ahead.** Each command is appended and flushed *before* the engine applies it. If the
+  record cannot be written the run stops with an output error and the command is not applied, so
+  every state the engine ever reached is reproducible from the journal.
+- **`#origin`** records the workload generator's seed and configuration hash (both 0 when the
+  commands came from a file), so a journal says where its commands came from.
+- **Checksum chain.** Record *i*'s checksum is FNV-1a-64 over record *i−1*'s checksum (as a
+  little-endian `u64`) followed by the record's text up to, not including, `,checksum`. The chain
+  starts from the FNV-1a-64 of the five header lines, each followed by `\n`. One damaged byte breaks
+  exactly one record's checksum; a record copied from another journal, or a changed header, breaks
+  the chain. FNV detects accidents, not tampering.
+- **Sequences** must be contiguous. The first record may have any `seq` ≥ 1, so a journal can be a
+  segment that starts after a snapshot. A gap, or a first record with `seq` 0, is always an error.
+- `hex` values are always `0x` followed by exactly 16 lowercase hex digits.
+
+### Snapshot file
+
+```
+#lob-snapshot,v1
+#instrument,symbol=GOLDEN,min_price=1,max_price=10000,max_order_qty=1000000,tick_value=1,lot_multiplier=1
+#capacity,max_live_orders=100000,max_price_levels=10000,max_participants=1024
+#state,last_seq=7,last_event_seq=16,last_order_id=6
+record,side,price,order_id,participant,cl_id,leaves
+MARK,,,,1,1,
+MARK,,,,2,5,
+MARK,,,,3,3,
+MARK,,,,4,4,
+MARK,,,,5,6,
+ORDER,S,101,5,2,5,1
+#end,state_hash=0x57df9149cfe63eb2,checksum=0x931da02c6b667ecd
+```
+
+- It is section 10's canonical snapshot written as text. `MARK` rows are the non-zero client-ID
+  high-water marks in ascending participant order, so a client ID consumed before a restart is
+  still refused after it. `ORDER` rows are bids best first, then asks best first, FIFO order within
+  a level; priority survives the restart.
+- **Trailer.** `state_hash` is section 10's hash of the state, the number to compare across a
+  restart. `checksum` is FNV-1a-64 over every line before the trailer, each followed by `\n`. A
+  missing trailer means a truncated file; data after it, any changed byte, or a `state_hash` that
+  does not match the rows is an error.
+- **Validation.** A well-formed file must also describe a state the engine could have reached, or
+  it is refused with `invalid snapshot: ...`: counters at most 2^63−1;
+  `last_order_id ≤ last_event_seq` and `last_seq ≤ last_event_seq`, with an empty state when
+  `last_seq` is 0; marks for valid participants, strictly ascending, non-zero; levels inside the
+  price band, strictly best first and non-empty; order IDs unique, in `1..last_order_id` and
+  increasing along each FIFO; each order's participant valid and its `cl_id` in `1..` that
+  participant's mark; `(participant, cl_id)` unique; leaves in `1..max_order_qty`; capacity
+  respected; book not crossed. Engines restore only through this check.
+- **Atomic save.** A snapshot is written to `<name>.tmp` and renamed over `<name>`, so a reader
+  sees the old file or the new one, never half of one. There is no `fsync`; see
+  `docs/limitations.md`.
+- `lob_replay --snapshot-dir D --snapshot-every N` writes `D/snapshot-<seq>.csv` (`seq` zero-padded
+  to 12 digits, so names sort by sequence) after every command whose `seq` is a multiple of `N`, and
+  after the last command.
+
+### Recovery
+
+`lob_recover JOURNAL [--snapshot FILE]`:
+
+1. Read the journal header, and the snapshot if given. A snapshot whose configuration differs from
+   the journal's is refused.
+2. Restore the engine from the snapshot (or start empty) and read the journal from its start. Every
+   record's checksum is verified, including those at or before the snapshot's `last_seq`, which
+   are skipped, not applied.
+3. The first applied record must be `last_seq + 1`. A journal that ends before the snapshot
+   ("the journal ends at seq L, before the snapshot's seq S") or continues after a gap ("the
+   snapshot ends at seq S but the journal continues at seq F") is refused.
+4. Apply the rest. With `--expect`, the expected events at or before the snapshot's
+   `last_event_seq` are skipped and the rest must match exactly.
+
+**Torn final record.** A crash during an append can leave the last line unterminated, cut short or
+followed by garbage (for example a zero-filled block). By default `lob_recover` drops such a line
+and reports it (line, byte offset, bytes discarded, reason); everything before it is recovered.
+`--strict` treats it as an error instead. Only a line that could be one interrupted append is
+dropped:
+
+| Damage | Default | `--strict` |
+|---|---|---|
+| Last line unterminated, malformed, or failing its checksum, with fewer than 13 commas | dropped and reported | error |
+| Last line longer than 4096 bytes | dropped and reported | error |
+| A damaged line followed by more lines | error: `not a torn final record: more records follow` | error |
+| A damaged line with 13 or more commas (two records merged by a lost newline) | error: `not a torn final record: the line has more columns than one record` | error |
+| Sequence gap, or a first record with `seq` 0 | error | error |
+
+Dropping anything more would silently lose commands that were completely written and may already
+have been acknowledged.
+
+**Exit codes** of `lob_replay` and `lob_recover`: 0 ok, 1 events differ from `--expect`, 2 usage
+error, 3 input error (malformed, invalid or inconsistent input; the message names the file, line
+and byte), 4 output error (an events, journal or snapshot file could not be written),
+5 invariant violated (`--check-invariants`), 6 internal error.

@@ -20,8 +20,8 @@ Public or synthetic data only. Benchmarks are machine-specific and always state 
 |---|---|---|---|
 | 0 | Semantics, data contracts, codecs, hashing, RNG, golden fixtures, build/CI | — | **done** |
 | 1 | Reference engine: full order lifecycle, post-only, price band; `lob_replay` | LOB-A1, A2 | **done** |
-| 2 | Invariants, bounded parsing, journal/snapshot, crash recovery | LOB-A4–A6 | next |
-| 3 | Pooled engine, open-addressed index, allocation counter, differential runner + shrinker | LOB-A3–A6, A11 | |
+| 2 | Invariants, bounded parsing, journal/snapshot, crash recovery, parser fuzzing; `lob_recover` | LOB-A4–A6 | **done** |
+| 3 | Pooled engine, open-addressed index, allocation counter, differential runner + shrinker | LOB-A3–A6, A11 | next |
 | 3b | Tick-ladder engine, three-way differential tests | LOB-A3 | |
 | 4 | Simulator: L3 feed + client book, latency, informed flow, market maker, risk, ledger | LOB-A7, A9, A10 | |
 | 5 | Workload matrix, latency histograms, open-loop load, profiling, report, replay viewer | LOB-A8 | |
@@ -46,6 +46,15 @@ cmake --preset release && cmake --build --preset release && ctest --preset relea
 
 `debug`, `asan` and `release` build into `build/<preset>/`. Never benchmark the `asan` build.
 
+The parser fuzz targets run in every preset as `ctest` smoke tests (a deterministic mutation
+driver, 20,000 inputs each). Coverage-guided fuzzing needs a clang with libFuzzer, which Apple
+clang lacks; CI runs it on Linux for 60 seconds per target:
+
+```bash
+cmake --preset fuzz && cmake --build --preset fuzz          # Linux clang 18+
+build/fuzz/fuzz/fuzz_codec fuzz/corpus/codec -dict=fuzz/lob.dict -max_len=8192 -max_total_time=60
+```
+
 ## Replay a command file
 
 ```bash
@@ -58,6 +67,7 @@ commands       7
 events         16
 rejects        0
 trades         4
+last_seq       7
 commands_hash  0x481afe4eb75f0bd1
 events_hash    0x604429af083dd9ea
 state_hash     0x57df9149cfe63eb2
@@ -65,23 +75,62 @@ result         ok: every event matches fixtures/expected_events.csv
 ```
 
 `--events FILE` (or `-` for stdout) writes the canonical events file; `--max-orders`,
-`--max-levels` and `--max-participants` set capacity. Exit codes: 0 ok, 1 events differ from
-`--expect` (the first difference is printed), 2 usage error, 3 input error, 4 output error,
-5 internal error.
+`--max-levels` and `--max-participants` set capacity; `--check-invariants` runs the engine's full
+self-check after every command. Exit codes: 0 ok, 1 events differ from `--expect` (the first
+difference is printed), 2 usage error, 3 input error (the message names the file, line and byte),
+4 output error, 5 invariant violated, 6 internal error.
+
+## Journal, snapshots and crash recovery
+
+`lob_replay` can write a checksummed journal (each command flushed *before* it is applied) and
+atomic snapshots. `lob_recover` rebuilds the engine from any snapshot plus the journal records
+after it, and must reach the same state hash as the uninterrupted run:
+
+```bash
+mkdir -p build/run/snapshots
+build/release/lob_replay fixtures/golden.csv --journal build/run/journal.csv \
+    --snapshot-dir build/run/snapshots --snapshot-every 3          # writes snapshots 3, 6 and 7
+build/release/lob_recover build/run/journal.csv --snapshot build/run/snapshots/snapshot-000000000003.csv \
+    --expect fixtures/expected_events.csv
+```
+
+```
+engine         reference
+snapshot       seq 3 (build/run/snapshots/snapshot-000000000003.csv)
+skipped        3 journal records already in the snapshot
+commands       4
+events         9
+rejects        0
+trades         2
+last_seq       7
+commands_hash  0x9ff2e8ef2ef70ab5
+events_hash    0x09e3b850f5657dd9
+state_hash     0x57df9149cfe63eb2
+result         ok: every event matches fixtures/expected_events.csv
+```
+
+If the process died in the middle of an append, the torn final record is dropped and reported
+(`discarded      31 bytes at byte 638 (line 12): truncated record: ...`), and everything before it
+is recovered; `--strict` refuses instead. Damage anywhere else (a bad checksum with more records
+after it, a sequence gap, a snapshot that does not fit the journal) is an error naming the file,
+line and byte offset. The formats and rules are in
+[docs/semantics.md section 14](docs/semantics.md#14-journals-snapshots-and-recovery).
 
 ## Layout
 
 ```
-include/lob/     types, commands, events, config, snapshot, book concept, codec, hash, rng,
-                 validation, reference_book, replay
-src/common/      canonical encoding + hashes, CSV codec, config and order validation
-src/reference/   the reference matching engine
-src/tools/       lob::replay, the library core of lob_replay
-tools/           lob_replay command-line front end
-tests/unit/      types, hash, RNG, config, codec
+include/lob/     types, commands, events, config, snapshot, book concept, codec, journal,
+                 snapshot_io, hash, rng, validation, reference_book, replay
+src/common/      canonical encoding + hashes, bounded text I/O, CSV codec, journal, snapshot
+                 validation and files, config and order validation
+src/reference/   the reference matching engine (empty or restored from a snapshot)
+src/tools/       lob::replay and lob::recover, the library cores of the two tools
+tools/           lob_replay and lob_recover command-line front ends
+tests/unit/      types, hash, RNG, config, codec, journal, snapshot files and validation
 tests/golden/    golden fixtures are self-consistent (A1 data) and every engine reproduces them (A1)
-tests/engine/    lifecycle edge cases (A2) and seeded random-stream property tests
-tests/tools/     lob::replay results and failure paths
+tests/engine/    lifecycle edges (A2), random-stream properties, extreme values (A4), restart (A6)
+tests/tools/     lob::replay and lob::recover results and failure paths
+fuzz/            parser fuzz targets (A5), standalone driver, seed corpus, dictionary
 tests/support/   shared harness and the seeded stream generator (reused by Phase 3 diff tests)
 fixtures/        golden command trace, expected events, pinned hashes
 scripts/         bootstrap.sh, canonical_hash.py (independent check of the hash encoding)

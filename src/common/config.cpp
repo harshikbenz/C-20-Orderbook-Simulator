@@ -32,6 +32,15 @@ std::optional<std::string> validate(const EngineConfig& config) {
   if (cap.max_live_orders < 1) return "max_live_orders must be >= 1";
   if (cap.max_price_levels < 1) return "max_price_levels must be >= 1";
   if (cap.max_participants < 1) return "max_participants must be >= 1";
+  if (cap.max_live_orders > kCapacityLimits.max_live_orders) {
+    return "max_live_orders must be <= " + std::to_string(kCapacityLimits.max_live_orders);
+  }
+  if (cap.max_price_levels > kCapacityLimits.max_price_levels) {
+    return "max_price_levels must be <= " + std::to_string(kCapacityLimits.max_price_levels);
+  }
+  if (cap.max_participants > kCapacityLimits.max_participants) {
+    return "max_participants must be <= " + std::to_string(kCapacityLimits.max_participants);
+  }
 
   // Largest possible fill notional: price <= max_price and fill qty <= max_order_qty.
   const auto price_qty = checked_mul(inst.max_price, inst.max_order_qty);

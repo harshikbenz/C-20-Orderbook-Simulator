@@ -1,7 +1,8 @@
 #pragma once
 
 // Instrument rules and capacity bounds. validate() proves, once at startup, that no fill notional
-// or level total can overflow int64, so the matching path only needs per-order range checks.
+// or level total can overflow int64, so the matching path only needs per-order range checks, and
+// that capacity stays within kCapacityLimits, so no configuration can demand unbounded memory.
 
 #include <cstdint>
 #include <optional>
@@ -27,6 +28,13 @@ struct Capacity {
   std::uint32_t max_participants{1'024};   // valid participant IDs are 1..max_participants
   friend bool operator==(const Capacity&, const Capacity&) = default;
 };
+
+// Hard upper bounds on every Capacity field. Configurations also arrive inside journal and
+// snapshot files, and engines size their tables from them, so without a ceiling a hostile header
+// could ask for terabytes. The limits are far above any workload this project runs (the largest
+// benchmark book holds 100,000 orders).
+inline constexpr Capacity kCapacityLimits{
+    .max_live_orders = 1U << 24U, .max_price_levels = 1U << 24U, .max_participants = 1U << 16U};
 
 struct EngineConfig {
   InstrumentConfig instrument;

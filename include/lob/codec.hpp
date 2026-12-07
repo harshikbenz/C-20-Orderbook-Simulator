@@ -2,9 +2,10 @@
 
 // Versioned CSV formats for command streams and event streams (docs/semantics.md section 4).
 //
-// Readers are strict: a malformed header or row throws CodecError naming the line and column,
-// and nothing is ever skipped. Writers produce the canonical form, so read -> write reproduces
-// the input byte for byte.
+// Readers are strict: a malformed header or row throws CodecError naming the line, its byte
+// offset and the column, and nothing is ever skipped. Lines are bounded while they are read
+// (kMaxLineLength), so no input can make a reader allocate without bound. Writers produce the
+// canonical form, so read -> write reproduces the input byte for byte.
 
 #include <cstddef>
 #include <cstdint>
@@ -17,23 +18,34 @@
 
 #include "lob/commands.hpp"
 #include "lob/config.hpp"
+#include "lob/detail/line_reader.hpp"
 #include "lob/events.hpp"
 
 namespace lob {
 
 class CodecError : public std::runtime_error {
  public:
-  CodecError(std::size_t line, const std::string& message);
+  static constexpr std::uint64_t kUnknownOffset = text::kUnknownOffset;
+
+  // what() reads "line 5 (byte 230): <message>", or "line 5: <message>" when the offset is
+  // unknown (a single row parsed on its own), or just the message when line is 0.
+  CodecError(std::size_t line, const std::string& message, std::uint64_t offset = kUnknownOffset);
   // 1-based line number in the input; 0 when the error is not tied to a line.
   [[nodiscard]] std::size_t line() const noexcept { return line_; }
+  // Byte offset of the start of that line, or kUnknownOffset.
+  [[nodiscard]] std::uint64_t offset() const noexcept { return offset_; }
+  // The message without the position.
+  [[nodiscard]] const std::string& reason() const noexcept { return reason_; }
 
  private:
   std::size_t line_;
+  std::uint64_t offset_;
+  std::string reason_;
 };
 
 inline constexpr std::uint32_t kCommandFormatVersion = 1;
 inline constexpr std::uint32_t kEventFormatVersion = 1;
-inline constexpr std::size_t kMaxLineLength = 4096;
+inline constexpr std::size_t kMaxLineLength = text::kMaxLineLength;
 inline constexpr std::string_view kCommandMagic = "#lob-commands";
 inline constexpr std::string_view kEventMagic = "#lob-events";
 inline constexpr std::string_view kInstrumentTag = "#instrument";
@@ -58,10 +70,8 @@ class CommandReader {
   [[nodiscard]] std::optional<Envelope> next();
 
  private:
-  std::istream* in_;
+  text::LineReader lines_;
   CommandFileHeader header_;
-  std::size_t line_ = 0;
-  std::string buffer_;
 };
 
 class EventReader {
@@ -72,9 +82,7 @@ class EventReader {
   [[nodiscard]] std::optional<Event> next();
 
  private:
-  std::istream* in_;
-  std::size_t line_ = 0;
-  std::string buffer_;
+  text::LineReader lines_;
 };
 
 // Single-row parsers (no header). `line` is only used in error messages.

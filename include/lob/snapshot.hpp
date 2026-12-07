@@ -5,8 +5,11 @@
 // engines are equivalent at a point in the stream if and only if their snapshots are equal.
 
 #include <cstdint>
+#include <optional>
+#include <string>
 #include <vector>
 
+#include "lob/config.hpp"
 #include "lob/types.hpp"
 
 namespace lob {
@@ -43,5 +46,17 @@ struct Snapshot {
   std::vector<LevelEntry> asks;               // best (lowest price) first
   friend bool operator==(const Snapshot&, const Snapshot&) = default;
 };
+
+// Restored counters must not exceed this, so the engine's `+ 1` can never wrap. At one event per
+// nanosecond, a run would take 292 years to get there.
+inline constexpr std::uint64_t kMaxCounter = (std::uint64_t{1} << 63U) - 1;
+
+// Checks that `snapshot` describes a book an engine could hold under `config`: the format
+// version, counters, client-ID marks, price order and band, FIFO order, field ranges, unique
+// order IDs and client IDs, capacity, and an uncrossed book (docs/semantics.md section 9).
+// Returns the first problem, or nullopt. Every engine validates before restoring, so a damaged or
+// hand-edited snapshot can never produce a book that breaks an invariant.
+[[nodiscard]] std::optional<std::string> validate(const Snapshot& snapshot,
+                                                  const EngineConfig& config);
 
 }  // namespace lob

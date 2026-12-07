@@ -1,0 +1,17 @@
+#lob-snapshot,v1
+#instrument,symbol=FZ,min_price=1,max_price=200,max_order_qty=1000,tick_value=1,lot_multiplier=1
+#capacity,max_live_orders=16,max_price_levels=8,max_participants=8
+#state,last_seq=13,last_event_seq=28,last_order_id=11
+record,side,price,order_id,participant,cl_id,leaves
+MARK,,,,1,2,
+MARK,,,,2,2,
+MARK,,,,3,1,
+MARK,,,,4,1,
+MARK,,,,5,1,
+MARK,,,,6,2,
+MARK,,,,7,2,
+ORDER,B,90,11,7,2,1
+ORDER,S,99,10,7,1,16
+ORDER,S,105,5,1,2,4
+ORDER,S,105,6,5,1,1
+#end,state_hash=0x99c3dbd58cf38a8b,checksum=0x52393908e22b112d

@@ -3,12 +3,13 @@
 // The interface every matching engine implements (reference, pooled, ladder). It is a C++20
 // concept rather than a virtual base class: benchmarks and differential tests are templates over
 // the engine and the sink, so the timed loop has no virtual dispatch and every engine is measured
-// on equal terms. A thin virtual adapter for the command-line `--book` switch comes in Phase 1.
+// on equal terms. Tools pick an engine by name and call a template, so there is no virtual adapter.
 
 #include <concepts>
 #include <cstdint>
 
 #include "lob/commands.hpp"
+#include "lob/config.hpp"
 #include "lob/events.hpp"
 #include "lob/snapshot.hpp"
 #include "lob/types.hpp"
@@ -47,8 +48,12 @@ struct CountingSink {
 };
 static_assert(EventSink<CountingSink>);
 
+// Every engine starts either empty or from a snapshot (crash recovery, docs/semantics.md
+// section 14), and the restored book must return that same snapshot.
 template <class B>
 concept OrderBook =
+    std::constructible_from<B, EngineConfig> &&
+    std::constructible_from<B, EngineConfig, const Snapshot&> &&
     requires(B& book, const B& const_book, const Envelope& envelope, CountingSink& sink) {
       { book.apply(envelope, sink) } -> std::same_as<ApplyResult>;
       { const_book.top() } -> std::same_as<TopOfBook>;

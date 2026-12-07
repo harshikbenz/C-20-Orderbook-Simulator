@@ -61,6 +61,23 @@ TEST(Config, RejectsZeroCapacities) {
   EXPECT_EQ(problem(config), "max_price_levels must be >= 1");
 }
 
+// Configurations also come from journal and snapshot headers, and engines size tables from them.
+TEST(Config, CapacityHasHardUpperLimits) {
+  EngineConfig config;
+  config.capacity = kCapacityLimits;
+  config.instrument.max_order_qty = 1000;
+  EXPECT_EQ(problem(config), "<valid>") << "the limits themselves are allowed";
+
+  config.capacity.max_live_orders = kCapacityLimits.max_live_orders + 1;
+  EXPECT_EQ(problem(config), "max_live_orders must be <= 16777216");
+  config.capacity = kCapacityLimits;
+  config.capacity.max_price_levels = kCapacityLimits.max_price_levels + 1;
+  EXPECT_EQ(problem(config), "max_price_levels must be <= 16777216");
+  config.capacity = kCapacityLimits;
+  config.capacity.max_participants = std::numeric_limits<std::uint32_t>::max();
+  EXPECT_EQ(problem(config), "max_participants must be <= 65536");
+}
+
 TEST(Checked, DetectsOverflowAndPassesNormalValues) {
   EXPECT_EQ(checked_mul(kMax, 2), std::nullopt);
   EXPECT_EQ(checked_mul(kMin, -1), std::nullopt);

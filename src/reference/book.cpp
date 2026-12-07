@@ -30,6 +30,35 @@ ReferenceBook::ReferenceBook(EngineConfig config) : config_(std::move(config)) {
   client_marks_.assign(static_cast<std::size_t>(config_.capacity.max_participants) + 1, 0);
 }
 
+ReferenceBook::ReferenceBook(EngineConfig config, const Snapshot& snapshot)
+    : ReferenceBook(std::move(config)) {
+  if (const auto problem = validate(snapshot, config_)) {
+    throw std::invalid_argument("invalid snapshot: " + *problem);
+  }
+  last_seq_ = snapshot.last_seq;
+  last_event_seq_ = snapshot.last_event_seq;
+  last_order_id_ = snapshot.last_order_id;
+  for (const ClientIdMark& mark : snapshot.client_id_marks) {
+    client_marks_[mark.participant] = mark.high_water;
+  }
+  restore_side(Side::Buy, snapshot.bids);
+  restore_side(Side::Sell, snapshot.asks);
+}
+
+void ReferenceBook::restore_side(Side side, const std::vector<LevelEntry>& levels) {
+  LevelMap& book = levels_for(side);
+  for (const LevelEntry& entry : levels) {
+    // Snapshot levels are best first, which is the map's own order, so each insert is at the end.
+    const auto level = book.emplace_hint(book.end(), entry.price, Level{});
+    for (const OrderEntry& o : entry.orders) {
+      auto& fifo = level->second.orders;
+      fifo.push_back(Order{o.order_id, o.participant, o.cl_id, side, entry.price, o.leaves});
+      level->second.total += o.leaves;
+      index_.emplace(OrderKey{o.participant, o.cl_id}, Locator{level, std::prev(fifo.end())});
+    }
+  }
+}
+
 // ---- command dispatch ------------------------------------------------------------------------
 
 ApplyResult ReferenceBook::apply_command(const Envelope& envelope) {
