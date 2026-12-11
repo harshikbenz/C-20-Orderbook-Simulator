@@ -22,8 +22,8 @@ Public or synthetic data only. Benchmarks are machine-specific and always state 
 | 1 | Reference engine: full order lifecycle, post-only, price band; `lob_replay` | LOB-A1, A2 | **done** |
 | 2 | Invariants, bounded parsing, journal/snapshot, crash recovery, parser fuzzing; `lob_recover` | LOB-A4–A6 | **done** |
 | 3 | Pooled engine, open-addressed index, allocation counter, differential runner + shrinker; `lob_diff` | LOB-A3–A6, A11 | **done** |
-| 3b | Tick-ladder engine, three-way differential tests | LOB-A3 | next |
-| 4 | Simulator: L3 feed + client book, latency, informed flow, market maker, risk, ledger | LOB-A7, A9, A10 | |
+| 3b | Tick-ladder engine (shared preallocated core, per-tick levels + bitmaps), three-way differential tests | LOB-A3, A11 | **done** |
+| 4 | Simulator: L3 feed + client book, latency, informed flow, market maker, risk, ledger | LOB-A7, A9, A10 | next |
 | 5 | Workload matrix, latency histograms, open-loop load, profiling, report, replay viewer | LOB-A8 | |
 
 The full contract is [docs/semantics.md](docs/semantics.md); how the engines are built, and why,
@@ -75,7 +75,8 @@ state_hash     0x57df9149cfe63eb2
 result         ok: every event matches fixtures/expected_events.csv
 ```
 
-`--engine pooled` runs the same file on the pooled engine, with the same events and hashes.
+`--engine pooled` or `--engine ladder` runs the same file on that engine, with the same events
+and hashes. The ladder refuses a price band wider than 2^22 ticks, as an input error.
 `--events FILE` (or `-` for stdout) writes the canonical events file; `--max-orders`,
 `--max-levels` and `--max-participants` set capacity; `--check-invariants` runs the engine's full
 self-check after every command. Exit codes: 0 ok, 1 events differ from `--expect` (the first
@@ -120,17 +121,19 @@ line and byte offset. The formats and rules are in
 
 ## Compare the engines
 
-`lob_diff` feeds the same commands to the reference engine and the pooled engine. After every
-command their results, every event field and the full snapshot must be identical, and both must
-pass their own self-check. With no arguments it runs gate A3: 100 seeded streams of 10,000
-commands, cycling through three workloads (a tight capacity, the default capacity, a deep book).
+`lob_diff` feeds the same commands to the reference engine and the candidate engines in
+lockstep. After every command each candidate's result, every event field and full snapshot must
+be identical to the reference's, and every engine must pass its own self-check. With no arguments
+it runs gate A3 on the pooled and ladder engines together: 100 seeded streams of 10,000 commands,
+cycling through three workloads (a tight capacity, the default capacity, a deep book).
+`--engine pooled` or `--engine ladder` checks one of them alone.
 
 ```bash
 build/release/lob_diff
 ```
 
 ```
-engines        reference vs pooled
+engines        reference vs pooled, ladder
 workloads      tight, roomy, deep (seed s uses (s-1) mod 3)
 seeds          1..100 x 10000 commands
 commands       1000000
@@ -141,7 +144,8 @@ peak_orders    729
 result         identical: results, events and snapshots matched after every command
 ```
 
-On a difference it prints the first one, shrinks the commands to a 1-minimal list that still
+This takes about 15 s in release on an M1. On a difference it prints the first one and the
+engine it is in, shrinks the commands to a 1-minimal list that still
 differs (removing any one command makes the engines agree), and prints that list; `--repro FILE`
 also writes it as a journal for `lob_recover`. `--journal FILE` compares the engines on a recorded
 journal instead. `--seeds`, `--first-seed`, `--commands` and `--workload` select the streams.
@@ -151,16 +155,20 @@ Exit codes: 0 identical, 1 different, 2 usage error, 3 input error, 4 output err
 
 ```
 include/lob/     types, commands, events, config, snapshot, book concept, codec, journal,
-                 snapshot_io, hash, rng, validation, reference_book, pooled_book, replay,
-                 stream_generator (seeded workloads), differential (runner + shrinker)
-include/lob/pooled/  the pooled engine's order pool and open-addressed ID index
+                 snapshot_io, hash, rng, validation, reference_book, pooled_book,
+                 ladder_book, replay, stream_generator (seeded workloads), differential
+                 (lockstep runner + shrinker)
+include/lob/pooled/  the preallocated core shared by the pooled and ladder engines (engine template,
+                 order pool, open-addressed ID index) and its two level stores: sorted arrays,
+                 and per-tick levels with a hierarchical bitmap
 src/common/      canonical encoding + hashes, bounded text I/O, CSV codec, journal, snapshot
                  validation and files, config and order validation
 src/reference/   the reference matching engine (empty or restored from a snapshot)
-src/pooled/      the pooled matching engine
+src/pooled/      the shared matching core, instantiated for both level stores
 src/tools/       lob::replay, lob::recover and the differential reports, the library cores of the tools
 tools/           lob_replay, lob_recover and lob_diff command-line front ends
-tests/unit/      types, hash, RNG, config, codec, journal, snapshot files and validation, pool and index
+tests/unit/      types, hash, RNG, config, codec, journal, snapshot files and validation, pool,
+                 index, bitmap and level stores
 tests/golden/    golden fixtures are self-consistent (A1 data) and every engine reproduces them (A1)
 tests/engine/    lifecycle edges (A2), random-stream properties, extreme values (A4), restart (A6);
                  typed, so every test runs on every engine
@@ -172,7 +180,7 @@ fuzz/            parser fuzz targets (A5; the commands target also compares the 
 tests/support/   shared harness (the list of engines) and the allocation counter
 fixtures/        golden command trace, expected events, pinned hashes
 scripts/         bootstrap.sh, canonical_hash.py (independent check of the hash encoding)
-docs/            semantics (the contract), design (reference vs pooled), limitations,
+docs/            semantics (the contract), design (the three engines), limitations,
                  per-phase notes
 ```
 

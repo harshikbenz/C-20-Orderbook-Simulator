@@ -35,6 +35,8 @@ namespace lob {
 
 class ReferenceBook {
  public:
+  static constexpr std::string_view kName = "reference";
+
   // An empty book. Throws std::invalid_argument if validate(config) reports a problem.
   explicit ReferenceBook(EngineConfig config);
   // The book a snapshot describes, rebuilt in its canonical order (the ID index has no observable

@@ -1,6 +1,6 @@
-// Gate LOB-A11: the pooled engine's apply() makes no heap allocation. Runs in its own executable,
-// lob_alloc_tests, because support/alloc_counter.cpp replaces the global operator new to count
-// every allocation in the process.
+// Gate LOB-A11: the pooled and ladder engines' apply() makes no heap allocation. Runs in its own
+// executable, lob_alloc_tests, because support/alloc_counter.cpp replaces the global operator new
+// to count every allocation in the process.
 //
 // Only the apply() call is measured: the generator, the sink's reads and GoogleTest run outside
 // the counted scope. The reference engine is measured the same way, to prove the counter works.
@@ -16,6 +16,7 @@
 #include "lob/book.hpp"
 #include "lob/commands.hpp"
 #include "lob/events.hpp"
+#include "lob/ladder_book.hpp"
 #include "lob/pooled_book.hpp"
 #include "lob/reference_book.hpp"
 #include "lob/stream_generator.hpp"
@@ -85,10 +86,16 @@ TEST(AllocationCounter, CountsEveryAllocation) {
   EXPECT_GE(c.bytes, sizeof(int) + 100 * sizeof(int) + 100);
 }
 
-TEST(Allocations, PooledApplyNeverAllocates) {
+// The preallocated engines: the pooled engine and the tick ladder.
+template <class Book>
+class Preallocated : public ::testing::Test {};
+using PreallocatedEngines = ::testing::Types<PooledBook, LadderBook>;
+TYPED_TEST_SUITE(Preallocated, PreallocatedEngines);
+
+TYPED_TEST(Preallocated, ApplyNeverAllocates) {
   for (const Workload& workload : standard_workloads()) {
     for (std::uint64_t seed = 1; seed <= 4; ++seed) {
-      PooledBook book(stream_config(workload.shape, workload.capacity));
+      TypeParam book(stream_config(workload.shape, workload.capacity));
       const Measured m = measure(book, workload, seed, 5'000);
       EXPECT_EQ(m.allocations, 0U) << workload.name << " seed " << seed
                                    << ": first allocating command seq " << m.first_allocating;
@@ -98,35 +105,35 @@ TEST(Allocations, PooledApplyNeverAllocates) {
 }
 
 // Restoring allocates (it builds the book); the commands after it must not.
-TEST(Allocations, PooledApplyNeverAllocatesAfterARestore) {
+TYPED_TEST(Preallocated, ApplyNeverAllocatesAfterARestore) {
   const Workload& deep = standard_workloads()[2];
   const EngineConfig config = stream_config(deep.shape, deep.capacity);
-  PooledBook original(config);
+  TypeParam original(config);
   const Measured before = measure(original, deep, 11, 2'000);
   ASSERT_GT(before.peak_orders, 100U) << "want a deep book to restore";
 
-  PooledBook restored(config, original.snapshot());
+  TypeParam restored(config, original.snapshot());
   const Measured after = measure(restored, deep, 12, 3'000, 2'001);
   EXPECT_EQ(after.allocations, 0U) << "first allocating command seq " << after.first_allocating;
 }
 
 // Setup allocations are a handful of arrays, independent of how much capacity they hold.
-TEST(Allocations, PooledSetupAllocatesAFixedNumberOfArrays) {
+TYPED_TEST(Preallocated, SetupAllocatesAFixedNumberOfArrays) {
   const Workload& roomy = standard_workloads()[1];
   std::uint64_t small_setup = 0;
   std::uint64_t large_setup = 0;
   {
     const alloc::Scope scope;
-    const PooledBook book(stream_config(roomy.shape, Capacity{.max_live_orders = 10}));
+    const TypeParam book(stream_config(roomy.shape, Capacity{.max_live_orders = 10}));
     small_setup = scope.since().allocations;
   }
   {
     const alloc::Scope scope;
-    const PooledBook book(stream_config(roomy.shape, Capacity{.max_live_orders = 1'000'000}));
+    const TypeParam book(stream_config(roomy.shape, Capacity{.max_live_orders = 1'000'000}));
     large_setup = scope.since().allocations;
   }
   EXPECT_EQ(small_setup, large_setup);
-  EXPECT_LE(large_setup, 12U) << "pool, index, levels, ladders, free list, marks, events, config";
+  EXPECT_LE(large_setup, 12U) << "pool, index, level store, marks, events, config";
 }
 
 // The counter is live: the reference engine allocates map, list and hash nodes as orders rest.

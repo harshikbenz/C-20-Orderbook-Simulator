@@ -9,6 +9,7 @@
 #include <fstream>
 #include <optional>
 #include <string>
+#include <string_view>
 #include <variant>
 #include <vector>
 
@@ -16,6 +17,7 @@
 #include "lob/codec.hpp"
 #include "lob/commands.hpp"
 #include "lob/differential.hpp"
+#include "lob/ladder_book.hpp"
 #include "lob/pooled_book.hpp"
 #include "lob/stream_generator.hpp"
 
@@ -40,6 +42,7 @@ enum class Bug : std::uint8_t {
 template <Bug kBug>
 class BuggyBook {
  public:
+  static constexpr std::string_view kName = "buggy";
   explicit BuggyBook(EngineConfig config) : book_(std::move(config)) {}
   BuggyBook(EngineConfig config, const Snapshot& snapshot) : book_(std::move(config), snapshot) {}
 
@@ -74,16 +77,10 @@ class BuggyBook {
   PooledBook book_;
 };
 
-DiffOptions named(const char* name) {
-  DiffOptions options;
-  options.candidate_name = name;
-  return options;
-}
-
 TEST(Differential, GoldenTraceIsIdentical) {
   EngineConfig config;
   const std::vector<Envelope> commands = golden_commands(config);
-  const DiffResult r = diff_commands<PooledBook>(config, commands, named("pooled"));
+  const DiffResult r = diff_commands<PooledBook, LadderBook>(config, commands);
   EXPECT_FALSE(r.divergence.has_value()) << r.divergence->what;
   EXPECT_EQ(r.stats.commands, 7U);
   EXPECT_EQ(r.stats.events, 16U);
@@ -94,7 +91,7 @@ TEST(Differential, GoldenTraceIsIdentical) {
 TEST(Differential, GeneratedStreamsAreIdenticalOnEveryWorkload) {
   for (const Workload& workload : standard_workloads()) {
     for (std::uint64_t seed = 1; seed <= 3; ++seed) {
-      const DiffResult r = diff_generated<PooledBook>(workload, seed, 2'000, named("pooled"));
+      const DiffResult r = diff_generated<PooledBook, LadderBook>(workload, seed, 2'000);
       ASSERT_FALSE(r.divergence.has_value()) << workload.name << " seed " << seed << " seq "
                                              << r.divergence->seq << ": " << r.divergence->what;
       EXPECT_EQ(r.stats.commands, 2'000U);
@@ -142,12 +139,13 @@ void expect_one_minimal(const EngineConfig& config, const std::vector<Envelope>&
 TEST(Differential, FindsAndShrinksABugThatChangesEvents) {
   using Book = BuggyBook<Bug::ReduceToOneIsReduceToTwo>;
   const Workload& tight = standard_workloads()[0];
-  const DiffResult r = diff_generated<Book>(tight, 1, 10'000, named("buggy"));
+  const DiffResult r = diff_generated<Book>(tight, 1, 10'000);
   ASSERT_TRUE(r.divergence.has_value()) << "the planted bug was not found";
+  EXPECT_EQ(r.divergence->engine, "buggy");
   EXPECT_NE(r.divergence->what.find("differs"), std::string::npos) << r.divergence->what;
 
   const EngineConfig config = stream_config(tight.shape, tight.capacity);
-  const std::vector<Envelope> shrunk = shrink_commands<Book>(config, r.commands, named("buggy"));
+  const std::vector<Envelope> shrunk = shrink_commands<Book>(config, r.commands);
   // The essence of the bug: an order rests, then is reduced to 1 lot.
   ASSERT_EQ(shrunk.size(), 2U) << "shrunk from " << r.commands.size() << " commands";
   EXPECT_TRUE(std::holds_alternative<NewOrder>(shrunk[0].command));
@@ -161,15 +159,32 @@ TEST(Differential, FindsAndShrinksABugThatChangesEvents) {
 TEST(Differential, FindsAndShrinksABugVisibleOnlyInTheSnapshot) {
   using Book = BuggyBook<Bug::ThirdOrderJumpsTheQueue>;
   const Workload& deep = standard_workloads()[2];
-  const DiffResult r = diff_generated<Book>(deep, 1, 10'000, named("buggy"));
+  const DiffResult r = diff_generated<Book>(deep, 1, 10'000);
   ASSERT_TRUE(r.divergence.has_value()) << "the planted bug was not found";
   EXPECT_NE(r.divergence->what.find("snapshot"), std::string::npos) << r.divergence->what;
 
   const EngineConfig config = stream_config(deep.shape, deep.capacity);
-  const std::vector<Envelope> shrunk = shrink_commands<Book>(config, r.commands, named("buggy"));
+  const std::vector<Envelope> shrunk = shrink_commands<Book>(config, r.commands);
   // Three orders resting at one price is the smallest book that shows the bug.
   ASSERT_EQ(shrunk.size(), 3U) << "shrunk from " << r.commands.size() << " commands";
   expect_one_minimal<Book>(config, shrunk);
+}
+
+// Several candidates run in lockstep; the report names the one that differs, wherever it is in
+// the list, and the others keep agreeing with the reference up to that command.
+TEST(Differential, NamesTheCandidateThatDiffers) {
+  using Book = BuggyBook<Bug::ReduceToOneIsReduceToTwo>;
+  const Workload& tight = standard_workloads()[0];
+  const DiffResult alone = diff_generated<Book>(tight, 1, 10'000);
+  ASSERT_TRUE(alone.divergence.has_value());
+  for (const DiffResult& r : {diff_generated<PooledBook, Book>(tight, 1, 10'000),
+                              diff_generated<Book, LadderBook>(tight, 1, 10'000),
+                              diff_generated<PooledBook, LadderBook, Book>(tight, 1, 10'000)}) {
+    ASSERT_TRUE(r.divergence.has_value());
+    EXPECT_EQ(r.divergence->engine, "buggy");
+    EXPECT_EQ(r.divergence->seq, alone.divergence->seq);
+    EXPECT_NE(r.divergence->what.find("buggy"), std::string::npos) << r.divergence->what;
+  }
 }
 
 TEST(Differential, DescriptionsShowBothSides) {

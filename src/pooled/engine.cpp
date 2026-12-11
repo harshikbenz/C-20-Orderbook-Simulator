@@ -1,3 +1,5 @@
+#include "lob/pooled/engine.hpp"
+
 #include <algorithm>
 #include <cassert>
 #include <cstddef>
@@ -11,38 +13,25 @@
 #include <variant>
 
 #include "lob/detail/overloaded.hpp"
-#include "lob/pooled_book.hpp"
+#include "lob/pooled/sorted_levels.hpp"
+#include "lob/pooled/tick_levels.hpp"
 #include "lob/validation.hpp"
 
-namespace lob {
+namespace lob::pooled {
 
-namespace {
-
-// True if `a` is a strictly better price than `b` for an order on `side`.
-constexpr bool better(Side side, Price a, Price b) noexcept {
-  return side == Side::Buy ? a > b : a < b;
-}
-
-}  // namespace
-
-PooledBook::PooledBook(EngineConfig config)
+template <LevelStore Levels>
+Engine<Levels>::Engine(EngineConfig config)
     : config_(checked(std::move(config))),  // before anything is sized from it
+      levels_(config_),
       pool_(config_.capacity.max_live_orders),
-      index_(config_.capacity.max_live_orders),
-      levels_(config_.capacity.max_price_levels) {
-  const std::uint32_t max_levels = config_.capacity.max_price_levels;
-  free_levels_.reserve(max_levels);
-  for (LevelIndex i = max_levels; i > 0; --i) free_levels_.push_back(i - 1);  // hands out 0 first
-  // Either side may hold every level.
-  bids_.reserve(max_levels);
-  asks_.reserve(max_levels);
+      index_(config_.capacity.max_live_orders) {
   client_marks_.assign(static_cast<std::size_t>(config_.capacity.max_participants) + 1, 0);
   // The largest command: REPLACED, ACK, one TRADE per resting order, then RESTED or EXPIRED.
   events_.reserve(static_cast<std::size_t>(config_.capacity.max_live_orders) + 3);
 }
 
-PooledBook::PooledBook(EngineConfig config, const Snapshot& snapshot)
-    : PooledBook(std::move(config)) {
+template <LevelStore Levels>
+Engine<Levels>::Engine(EngineConfig config, const Snapshot& snapshot) : Engine(std::move(config)) {
   if (const auto problem = validate(snapshot, config_)) {
     throw std::invalid_argument("invalid snapshot: " + *problem);
   }
@@ -56,22 +45,24 @@ PooledBook::PooledBook(EngineConfig config, const Snapshot& snapshot)
   restore_side(Side::Sell, snapshot.asks);
 }
 
-EngineConfig PooledBook::checked(EngineConfig config) {
+template <LevelStore Levels>
+EngineConfig Engine<Levels>::checked(EngineConfig config) {
   if (const auto problem = validate(config)) {
     throw std::invalid_argument("invalid engine config: " + *problem);
   }
   return config;
 }
 
-void PooledBook::restore_side(Side side, const std::vector<LevelEntry>& levels) {
-  // Snapshot levels are best first; the ladder is worst first, so walk them backwards and every
-  // level goes on the back.
+template <LevelStore Levels>
+void Engine<Levels>::restore_side(Side side, const std::vector<LevelEntry>& levels) {
+  // Snapshot levels are best first. Adding them worst first means each new level is the best so
+  // far, which SortedLevels appends at the back without shifting anything.
   for (const LevelEntry& entry : std::views::reverse(levels)) {
-    const LevelIndex level = add_level(side, entry.price, ladder(side).size());
+    const LevelId level = levels_.add(side, entry.price);
     for (const OrderEntry& o : entry.orders) {
-      const std::optional<pooled::Handle> handle = pool_.acquire();
+      const std::optional<Handle> handle = pool_.acquire();
       assert(handle.has_value());  // validate() checked the order count against capacity
-      pooled::OrderSlot& slot = pool_[handle->slot];
+      OrderSlot& slot = pool_[handle->slot];
       slot.order_id = o.order_id;
       slot.cl_id = o.cl_id;
       slot.price = entry.price;
@@ -89,8 +80,9 @@ void PooledBook::restore_side(Side side, const std::vector<LevelEntry>& levels) 
 // noexcept on purpose: the vectors this changes can only throw while growing, and their room was
 // reserved for the worst case (the allocation test checks every command). If that reasoning were
 // ever wrong, stopping is better than continuing with a half-changed book.
+template <LevelStore Levels>
 // NOLINTNEXTLINE(bugprone-exception-escape): the growth paths tidy sees are unreachable
-ApplyResult PooledBook::apply_command(const Envelope& envelope) noexcept {
+ApplyResult Engine<Levels>::apply_command(const Envelope& envelope) noexcept {
   if (envelope.seq != last_seq_ + 1) {
     return {ApplyStatus::SequenceError, RejectCode::None, 0};
   }
@@ -126,25 +118,28 @@ ApplyResult PooledBook::apply_command(const Envelope& envelope) noexcept {
   return {ApplyStatus::Applied, RejectCode::None, static_cast<std::uint32_t>(events_.size())};
 }
 
-bool PooledBook::consume_client_id(ParticipantId participant, ClientOrderId id) {
+template <LevelStore Levels>
+bool Engine<Levels>::consume_client_id(ParticipantId participant, ClientOrderId id) {
   ClientOrderId& mark = client_marks_[participant];
   if (id <= mark) return false;
   mark = id;
   return true;
 }
 
-PooledBook::SlotIndex PooledBook::find_order(ParticipantId participant, ClientOrderId cl_id) const {
-  const std::optional<pooled::Handle> handle = index_.find(participant, cl_id);
-  if (!handle) return pooled::kNoSlot;
+template <LevelStore Levels>
+SlotIndex Engine<Levels>::find_order(ParticipantId participant, ClientOrderId cl_id) const {
+  const std::optional<Handle> handle = index_.find(participant, cl_id);
+  if (!handle) return kNoSlot;
   // The index only ever holds handles of live orders, so this cannot be stale; if it were, the
   // order is treated as unknown rather than acting on whatever reuses the slot.
   assert(pool_.get(*handle) != nullptr);
-  return pool_.get(*handle) != nullptr ? handle->slot : pooled::kNoSlot;
+  return pool_.get(*handle) != nullptr ? handle->slot : kNoSlot;
 }
 
 // ---- NewOrder --------------------------------------------------------------------------------
 
-RejectCode PooledBook::on_new(const NewOrder& c) {
+template <LevelStore Levels>
+RejectCode Engine<Levels>::on_new(const NewOrder& c) {
   if (!is_valid_participant(c.participant, config_.capacity)) {
     return RejectCode::InvalidParticipant;
   }
@@ -161,7 +156,8 @@ RejectCode PooledBook::on_new(const NewOrder& c) {
     if (live_orders() >= config_.capacity.max_live_orders) {
       return RejectCode::OrderCapacityExhausted;
     }
-    if (!has_level(c.side, c.price) && price_levels() >= config_.capacity.max_price_levels) {
+    if (levels_.find(c.side, c.price) == kNoLevel &&
+        price_levels() >= config_.capacity.max_price_levels) {
       return RejectCode::LevelCapacityExhausted;
     }
   }
@@ -180,14 +176,15 @@ RejectCode PooledBook::on_new(const NewOrder& c) {
 
 // ---- Cancel / Reduce -------------------------------------------------------------------------
 
-RejectCode PooledBook::on_cancel(const Cancel& c) {
+template <LevelStore Levels>
+RejectCode Engine<Levels>::on_cancel(const Cancel& c) {
   if (!is_valid_participant(c.participant, config_.capacity)) {
     return RejectCode::InvalidParticipant;
   }
   const SlotIndex slot = find_order(c.participant, c.cl_id);
-  if (slot == pooled::kNoSlot) return RejectCode::UnknownOrder;
+  if (slot == kNoSlot) return RejectCode::UnknownOrder;
 
-  const pooled::OrderSlot order = pool_[slot];
+  const OrderSlot order = pool_[slot];
   remove(slot);
   Event& e = emit_for(EventType::Cancelled, order);
   e.qty = order.leaves;
@@ -195,18 +192,19 @@ RejectCode PooledBook::on_cancel(const Cancel& c) {
   return RejectCode::None;
 }
 
-RejectCode PooledBook::on_reduce(const Reduce& c) {
+template <LevelStore Levels>
+RejectCode Engine<Levels>::on_reduce(const Reduce& c) {
   if (!is_valid_participant(c.participant, config_.capacity)) {
     return RejectCode::InvalidParticipant;
   }
   const SlotIndex slot = find_order(c.participant, c.cl_id);
-  if (slot == pooled::kNoSlot) return RejectCode::UnknownOrder;
+  if (slot == kNoSlot) return RejectCode::UnknownOrder;
   if (c.new_leaves < 0) return RejectCode::InvalidQty;
-  pooled::OrderSlot& order = pool_[slot];
+  OrderSlot& order = pool_[slot];
   if (c.new_leaves >= order.leaves) return RejectCode::ReduceNotSmaller;
 
   if (c.new_leaves == 0) {
-    const pooled::OrderSlot removed = order;
+    const OrderSlot removed = order;
     remove(slot);
     Event& e = emit_for(EventType::Cancelled, removed);
     e.qty = removed.leaves;
@@ -224,18 +222,19 @@ RejectCode PooledBook::on_reduce(const Reduce& c) {
 
 // ---- Replace ---------------------------------------------------------------------------------
 
-RejectCode PooledBook::on_replace(const Replace& c) {
+template <LevelStore Levels>
+RejectCode Engine<Levels>::on_replace(const Replace& c) {
   if (!is_valid_participant(c.participant, config_.capacity)) {
     return RejectCode::InvalidParticipant;
   }
   if (!consume_client_id(c.participant, c.new_cl_id)) return RejectCode::DuplicateClientOrderId;
   const SlotIndex slot = find_order(c.participant, c.orig_cl_id);
-  if (slot == pooled::kNoSlot) return RejectCode::UnknownOrder;
+  if (slot == kNoSlot) return RejectCode::UnknownOrder;
   if (const RejectCode code = check_replace_fields(c, config_.instrument);
       code != RejectCode::None) {
     return code;
   }
-  const pooled::OrderSlot old = pool_[slot];
+  const OrderSlot old = pool_[slot];
   if (c.post_only && would_cross(old.side, c.price)) return RejectCode::PostOnlyWouldCross;
 
   // Level capacity, counted as if the old order were already gone. (A slot is always free: the
@@ -243,7 +242,7 @@ RejectCode PooledBook::on_replace(const Replace& c) {
   const bool old_level_vanishes = levels_[old.level].count == 1;
   const std::size_t levels_after_removal = price_levels() - (old_level_vanishes ? 1U : 0U);
   const bool level_exists_after =
-      c.price == old.price ? !old_level_vanishes : has_level(old.side, c.price);
+      c.price == old.price ? !old_level_vanishes : levels_.find(old.side, c.price) != kNoLevel;
   if (!level_exists_after && levels_after_removal >= config_.capacity.max_price_levels) {
     return RejectCode::LevelCapacityExhausted;
   }
@@ -271,7 +270,8 @@ RejectCode PooledBook::on_replace(const Replace& c) {
 
 // ---- matching --------------------------------------------------------------------------------
 
-void PooledBook::accept(Taker& taker) {
+template <LevelStore Levels>
+void Engine<Levels>::accept(Taker& taker) {
   Event& ack = emit(EventType::Ack);
   ack.participant = taker.participant;
   ack.cl_id = taker.cl_id;
@@ -297,14 +297,17 @@ void PooledBook::accept(Taker& taker) {
   taker.leaves = 0;
 }
 
-bool PooledBook::match(Taker& taker) {
-  Ladder& book = ladder(opposite(taker.side));
-  while (taker.leaves > 0 && !book.empty()) {
-    const LevelRef best = book.back();
-    if (!taker.market && !crosses(taker.side, taker.limit, best.price)) break;
-    Level& level = levels_[best.level];
+template <LevelStore Levels>
+bool Engine<Levels>::match(Taker& taker) {
+  const Side book = opposite(taker.side);
+  while (taker.leaves > 0) {
+    const LevelId best = levels_.best(book);
+    if (best == kNoLevel) break;
+    const Price best_price = levels_.price(best);
+    if (!taker.market && !crosses(taker.side, taker.limit, best_price)) break;
+    Level& level = levels_[best];
     const SlotIndex maker_slot = level.head;
-    pooled::OrderSlot& maker = pool_[maker_slot];
+    OrderSlot& maker = pool_[maker_slot];
 
     if (maker.participant == taker.participant) {
       // Self-trade prevention, cancel-aggressor: stop here; earlier fills stand.
@@ -330,7 +333,7 @@ bool PooledBook::match(Taker& taker) {
     e.cl_id = taker.cl_id;
     e.order_id = taker.order_id;
     e.side = taker.side;
-    e.price = best.price;  // the maker's resting price
+    e.price = best_price;  // the maker's resting price
     e.qty = fill;
     e.leaves = taker.leaves;
     e.other_participant = maker.participant;
@@ -342,27 +345,20 @@ bool PooledBook::match(Taker& taker) {
       index_.erase(maker.participant, maker.cl_id);
       unlink(level, maker_slot);
       pool_.release(maker_slot);
-      if (level.count == 0) {
-        // The emptied level is the best one: the back of the ladder.
-        level.active = false;
-        free_levels_.push_back(best.level);
-        book.pop_back();
-      }
+      if (level.count == 0) levels_.remove(best);
     }
   }
   return false;
 }
 
-void PooledBook::rest(const Taker& taker) {
-  const std::size_t position = position_of(taker.side, taker.limit);
-  const Ladder& own = ladder(taker.side);
-  const LevelIndex level = position < own.size() && own[position].price == taker.limit
-                               ? own[position].level
-                               : add_level(taker.side, taker.limit, position);
+template <LevelStore Levels>
+void Engine<Levels>::rest(const Taker& taker) {
+  LevelId level = levels_.find(taker.side, taker.limit);
+  if (level == kNoLevel) level = levels_.add(taker.side, taker.limit);  // the preflight left room
 
-  const std::optional<pooled::Handle> handle = pool_.acquire();
+  const std::optional<Handle> handle = pool_.acquire();
   assert(handle.has_value());  // the preflight in on_new / on_replace guaranteed a free slot
-  pooled::OrderSlot& slot = pool_[handle->slot];
+  OrderSlot& slot = pool_[handle->slot];
   slot.order_id = taker.order_id;
   slot.cl_id = taker.cl_id;
   slot.price = taker.limit;
@@ -377,25 +373,27 @@ void PooledBook::rest(const Taker& taker) {
   e.leaves = taker.leaves;
 }
 
-void PooledBook::remove(SlotIndex slot) {
-  const pooled::OrderSlot& order = pool_[slot];
-  const LevelIndex level_index = order.level;
+template <LevelStore Levels>
+void Engine<Levels>::remove(SlotIndex slot) {
+  const OrderSlot& order = pool_[slot];
+  const LevelId level_index = order.level;
   Level& level = levels_[level_index];
   index_.erase(order.participant, order.cl_id);
   unlink(level, slot);
   pool_.release(slot);
-  if (level.count == 0) drop_level(level_index);
+  if (level.count == 0) levels_.remove(level_index);
 }
 
 // ---- FIFO and level maintenance --------------------------------------------------------------
 
-void PooledBook::append(LevelIndex level_index, SlotIndex slot) {
+template <LevelStore Levels>
+void Engine<Levels>::append(LevelId level_index, SlotIndex slot) {
   Level& level = levels_[level_index];
-  pooled::OrderSlot& order = pool_[slot];
+  OrderSlot& order = pool_[slot];
   order.level = level_index;
   order.prev = level.tail;
-  order.next = pooled::kNoSlot;
-  if (level.tail == pooled::kNoSlot) {
+  order.next = kNoSlot;
+  if (level.tail == kNoSlot) {
     level.head = slot;
   } else {
     pool_[level.tail].next = slot;
@@ -405,14 +403,15 @@ void PooledBook::append(LevelIndex level_index, SlotIndex slot) {
   ++level.count;
 }
 
-void PooledBook::unlink(Level& level, SlotIndex slot) {
-  const pooled::OrderSlot& order = pool_[slot];
-  if (order.prev == pooled::kNoSlot) {
+template <LevelStore Levels>
+void Engine<Levels>::unlink(Level& level, SlotIndex slot) {
+  const OrderSlot& order = pool_[slot];
+  if (order.prev == kNoSlot) {
     level.head = order.next;
   } else {
     pool_[order.prev].next = order.next;
   }
-  if (order.next == pooled::kNoSlot) {
+  if (order.next == kNoSlot) {
     level.tail = order.prev;
   } else {
     pool_[order.next].prev = order.prev;
@@ -421,49 +420,16 @@ void PooledBook::unlink(Level& level, SlotIndex slot) {
   --level.count;
 }
 
-PooledBook::LevelIndex PooledBook::add_level(Side side, Price price, std::size_t position) {
-  assert(!free_levels_.empty());  // the preflight guaranteed a free level
-  const LevelIndex index = free_levels_.back();
-  free_levels_.pop_back();
-  levels_[index] = Level{.price = price, .side = side, .active = true};
-  Ladder& own = ladder(side);
-  own.insert(own.begin() + static_cast<std::ptrdiff_t>(position), LevelRef{price, index});
-  return index;
-}
-
-void PooledBook::drop_level(LevelIndex index) {
-  Level& level = levels_[index];
-  Ladder& own = ladder(level.side);
-  const std::size_t position = position_of(level.side, level.price);
-  assert(position < own.size() && own[position].level == index);
-  own.erase(own.begin() + static_cast<std::ptrdiff_t>(position));
-  level.active = false;
-  free_levels_.push_back(index);
-}
-
-std::size_t PooledBook::position_of(Side side, Price price) const {
-  const Ladder& own = ladder(side);
-  // Worst first: the first level whose price is not worse than `price`.
-  const auto it = std::ranges::lower_bound(
-      own, price, [side](Price level, Price p) { return better(side, p, level); },
-      &LevelRef::price);
-  return static_cast<std::size_t>(it - own.begin());
-}
-
-bool PooledBook::has_level(Side side, Price price) const {
-  const std::size_t position = position_of(side, price);
-  const Ladder& own = ladder(side);
-  return position < own.size() && own[position].price == price;
-}
-
-bool PooledBook::would_cross(Side side, Price limit) const {
-  const Ladder& opposite_levels = ladder(opposite(side));
-  return !opposite_levels.empty() && crosses(side, limit, opposite_levels.back().price);
+template <LevelStore Levels>
+bool Engine<Levels>::would_cross(Side side, Price limit) const {
+  const LevelId best = levels_.best(opposite(side));
+  return best != kNoLevel && crosses(side, limit, levels_.price(best));
 }
 
 // ---- events ----------------------------------------------------------------------------------
 
-Event& PooledBook::emit(EventType type) {
+template <LevelStore Levels>
+Event& Engine<Levels>::emit(EventType type) {
   assert(events_.size() < events_.capacity());  // reserved for the largest possible command
   Event& e = events_.emplace_back();
   e.event_seq = ++last_event_seq_;
@@ -473,7 +439,8 @@ Event& PooledBook::emit(EventType type) {
   return e;
 }
 
-Event& PooledBook::emit_for(EventType type, const pooled::OrderSlot& order) {
+template <LevelStore Levels>
+Event& Engine<Levels>::emit_for(EventType type, const OrderSlot& order) {
   Event& e = emit(type);
   e.participant = order.participant;
   e.cl_id = order.cl_id;
@@ -485,20 +452,22 @@ Event& PooledBook::emit_for(EventType type, const pooled::OrderSlot& order) {
 
 // ---- views -----------------------------------------------------------------------------------
 
-TopOfBook PooledBook::top() const {
+template <LevelStore Levels>
+TopOfBook Engine<Levels>::top() const {
   TopOfBook top;
-  if (!bids_.empty()) {
-    top.bid_price = bids_.back().price;
-    top.bid_qty = levels_[bids_.back().level].total;
+  if (const LevelId bid = levels_.best(Side::Buy); bid != kNoLevel) {
+    top.bid_price = levels_.price(bid);
+    top.bid_qty = levels_[bid].total;
   }
-  if (!asks_.empty()) {
-    top.ask_price = asks_.back().price;
-    top.ask_qty = levels_[asks_.back().level].total;
+  if (const LevelId ask = levels_.best(Side::Sell); ask != kNoLevel) {
+    top.ask_price = levels_.price(ask);
+    top.ask_qty = levels_[ask].total;
   }
   return top;
 }
 
-Snapshot PooledBook::snapshot() const {
+template <LevelStore Levels>
+Snapshot Engine<Levels>::snapshot() const {
   Snapshot s;
   s.last_seq = last_seq_;
   s.last_event_seq = last_event_seq_;
@@ -508,56 +477,56 @@ Snapshot PooledBook::snapshot() const {
       s.client_id_marks.push_back({static_cast<ParticipantId>(p), client_marks_[p]});
     }
   }
-  const auto copy_levels = [this](const Ladder& own) {
+  const auto copy_levels = [this](Side side) {
     std::vector<LevelEntry> levels;
-    levels.reserve(own.size());
-    for (const LevelRef& ref : std::views::reverse(own)) {  // best first
-      const Level& level = levels_[ref.level];
-      LevelEntry entry{level.price, {}};
+    for (LevelId id = levels_.best(side); id != kNoLevel; id = levels_.next_worse(id)) {
+      const Level& level = levels_[id];
+      LevelEntry entry{levels_.price(id), {}};
       entry.orders.reserve(level.count);
-      for (SlotIndex i = level.head; i != pooled::kNoSlot; i = pool_[i].next) {
-        const pooled::OrderSlot& o = pool_[i];
+      for (SlotIndex i = level.head; i != kNoSlot; i = pool_[i].next) {
+        const OrderSlot& o = pool_[i];
         entry.orders.push_back({o.order_id, o.participant, o.cl_id, o.leaves});
       }
       levels.push_back(std::move(entry));
     }
     return levels;
   };
-  s.bids = copy_levels(bids_);
-  s.asks = copy_levels(asks_);
+  s.bids = copy_levels(Side::Buy);
+  s.asks = copy_levels(Side::Sell);
   return s;
 }
 
-std::optional<std::string> PooledBook::check_side(Side side, std::size_t& orders_seen) const {
-  const Ladder& own = ladder(side);
-  for (std::size_t i = 0; i < own.size(); ++i) {
-    const LevelRef ref = own[i];
-    const std::string where = "level " + std::to_string(ref.price) + ": ";
-    if (i > 0 && !better(side, ref.price, own[i - 1].price)) {
-      return where + "ladder not in strict worst-to-best price order";
+template <LevelStore Levels>
+std::optional<std::string> Engine<Levels>::check_side(Side side, std::size_t& orders_seen,
+                                                      std::size_t& levels_seen) const {
+  Price previous = 0;
+  for (LevelId id = levels_.best(side); id != kNoLevel; id = levels_.next_worse(id)) {
+    const Price price = levels_.price(id);
+    const std::string where = "level " + std::to_string(price) + ": ";
+    if (++levels_seen > levels_.size()) return where + "more levels than the store counts";
+    if (previous != 0 && !better(side, previous, price)) {
+      return where + "levels not visited in strict best-to-worst price order";
     }
-    if (ref.level >= levels_.size()) return where + "level index out of range";
-    const Level& level = levels_[ref.level];
-    if (!level.active || level.side != side || level.price != ref.price) {
-      return where + "ladder entry does not match its level";
-    }
-    if (auto problem = check_queue(ref.level)) return where + *problem;
-    orders_seen += level.count;
+    previous = price;
+    if (levels_[id].side != side) return where + "level on the wrong side";
+    if (auto problem = check_queue(id)) return where + *problem;
+    orders_seen += levels_[id].count;
   }
   return std::nullopt;
 }
 
 // The FIFO of one level: its links, arrival order, count, tail and total.
-std::optional<std::string> PooledBook::check_queue(LevelIndex index) const {
+template <LevelStore Levels>
+std::optional<std::string> Engine<Levels>::check_queue(LevelId index) const {
   const Level& level = levels_[index];
-  if (level.count == 0 || level.head == pooled::kNoSlot) return "empty level left in the book";
+  if (level.count == 0 || level.head == kNoSlot) return "empty level left in the book";
   Qty sum = 0;
   OrderId previous_id = 0;
   std::uint32_t count = 0;
-  SlotIndex previous = pooled::kNoSlot;
-  for (SlotIndex s = level.head; s != pooled::kNoSlot; s = pool_[s].next) {
+  SlotIndex previous = kNoSlot;
+  for (SlotIndex s = level.head; s != kNoSlot; s = pool_[s].next) {
     if (s >= pool_.capacity() || count > level.count) return "FIFO links are broken";
-    const pooled::OrderSlot& o = pool_[s];
+    const OrderSlot& o = pool_[s];
     if (o.prev != previous) return "FIFO prev link does not match";
     if (auto problem = check_order(s, index)) return problem;
     if (o.order_id <= previous_id) return "FIFO not in arrival (order ID) order";
@@ -573,14 +542,17 @@ std::optional<std::string> PooledBook::check_queue(LevelIndex index) const {
 }
 
 // One order linked into the FIFO of level `index`, and its ID index entry.
-std::optional<std::string> PooledBook::check_order(SlotIndex slot, LevelIndex index) const {
-  const pooled::OrderSlot& o = pool_[slot];
+template <LevelStore Levels>
+std::optional<std::string> Engine<Levels>::check_order(SlotIndex slot, LevelId index) const {
+  const OrderSlot& o = pool_[slot];
   const Level& level = levels_[index];
   if (!o.live) return "free slot linked into a FIFO";
   if (o.level != index) return "order points at a different level";
   if (o.leaves <= 0) return "order with non-positive leaves";
-  if (o.side != level.side || o.price != level.price) return "order on the wrong side or price";
-  const std::optional<pooled::Handle> handle = index_.find(o.participant, o.cl_id);
+  if (o.side != level.side || o.price != levels_.price(index)) {
+    return "order on the wrong side or price";
+  }
+  const std::optional<Handle> handle = index_.find(o.participant, o.cl_id);
   if (!handle) return "order missing from the ID index";
   if (handle->slot != slot || pool_.get(*handle) != &o) {
     return "ID index points at a different or stale slot";
@@ -588,17 +560,20 @@ std::optional<std::string> PooledBook::check_order(SlotIndex slot, LevelIndex in
   return std::nullopt;
 }
 
-std::optional<std::string> PooledBook::check_invariants() const {
+template <LevelStore Levels>
+std::optional<std::string> Engine<Levels>::check_invariants() const {
+  if (auto problem = levels_.check()) return problem;
   std::size_t orders_seen = 0;
+  std::size_t levels_seen = 0;
   for (const Side side : {Side::Buy, Side::Sell}) {
-    if (auto problem = check_side(side, orders_seen)) return problem;
+    if (auto problem = check_side(side, orders_seen, levels_seen)) return problem;
   }
+  if (levels_seen != levels_.size()) return std::string("levels the store counts but never visits");
   if (orders_seen != pool_.live()) return std::string("live slots that are in no FIFO");
   if (orders_seen != index_.size()) return std::string("ID index has entries not in any FIFO");
-  if (price_levels() + free_levels_.size() != levels_.size()) {
-    return std::string("level free list does not account for every level");
-  }
-  if (!bids_.empty() && !asks_.empty() && bids_.back().price >= asks_.back().price) {
+  const LevelId bid = levels_.best(Side::Buy);
+  const LevelId ask = levels_.best(Side::Sell);
+  if (bid != kNoLevel && ask != kNoLevel && levels_.price(bid) >= levels_.price(ask)) {
     return std::string("book is crossed");
   }
   if (live_orders() > config_.capacity.max_live_orders) return std::string("too many orders");
@@ -606,4 +581,7 @@ std::optional<std::string> PooledBook::check_invariants() const {
   return std::nullopt;
 }
 
-}  // namespace lob
+template class Engine<SortedLevels>;
+template class Engine<TickLevels>;
+
+}  // namespace lob::pooled

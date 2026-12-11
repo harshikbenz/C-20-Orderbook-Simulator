@@ -1,6 +1,7 @@
-// lob_diff: run the reference engine and a candidate engine side by side (gate LOB-A3), comparing
-// every command's result, its events, and the full snapshot after it. On the first difference,
-// shrink the commands to a minimal list that still differs and print it (optionally as a journal).
+// lob_diff: run the reference engine and one or more candidate engines in lockstep (gate LOB-A3),
+// comparing every command's result, its events, and the full snapshot after it. On the first
+// difference, shrink the commands to a minimal list that still differs and print it (optionally
+// as a journal).
 
 #include <algorithm>
 #include <cstddef>
@@ -10,6 +11,7 @@
 #include <iostream>
 #include <optional>
 #include <span>
+#include <stdexcept>
 #include <string>
 #include <string_view>
 #include <type_traits>
@@ -19,6 +21,7 @@
 #include "lob/codec.hpp"
 #include "lob/differential.hpp"
 #include "lob/journal.hpp"
+#include "lob/ladder_book.hpp"
 #include "lob/pooled_book.hpp"
 #include "lob/reference_book.hpp"
 #include "lob/replay.hpp"
@@ -33,10 +36,10 @@ constexpr std::string_view kUsage =
     "                [--workload tight|roomy|deep|all] [--journal JOURNAL.csv]\n"
     "                [--repro OUT.csv] [--no-invariants] [--no-shrink]\n"
     "\n"
-    "Runs the reference engine and NAME on the same commands. After every command the two must\n"
-    "agree on the result, every event, and the full snapshot, and both must pass their "
-    "self-check.\n"
-    "  --engine NAME           the engine to check against the reference (default: pooled)\n"
+    "Runs the reference engine and the candidates on the same commands. After every command each\n"
+    "candidate must agree with the reference on the result, every event, and the full snapshot,\n"
+    "and every engine must pass its self-check.\n"
+    "  --engine NAME           pooled, ladder, reference, or all: pooled and ladder (default)\n"
     "  --seeds N               generated streams to run (default: 100)\n"
     "  --first-seed S          seed of the first stream (default: 1)\n"
     "  --commands N            commands per stream (default: 10000)\n"
@@ -50,7 +53,7 @@ constexpr std::string_view kUsage =
     "4 output error, 6 internal error.\n";
 
 struct Arguments {
-  std::string engine{"pooled"};
+  std::string engine{"all"};
   std::uint64_t seeds = 100;
   std::uint64_t first_seed = 1;
   std::uint64_t commands = 10'000;
@@ -104,8 +107,9 @@ std::optional<std::string> parse(std::span<char* const> argv, Arguments& args) {
       return problem;
     }
   }
-  if (args.engine != "pooled" && args.engine != "reference") {
-    return "unknown engine '" + args.engine + "' (available: reference, pooled)";
+  if (args.engine != "pooled" && args.engine != "ladder" && args.engine != "reference" &&
+      args.engine != "all") {
+    return "unknown engine '" + args.engine + "' (available: reference, pooled, ladder, all)";
   }
   if (args.workload) {
     bool known = false;
@@ -126,6 +130,14 @@ const lob::Workload& workload_for(const Arguments& args, std::uint64_t seed) {
   return all[(seed - 1) % all.size()];
 }
 
+// The candidates' names, for the report header.
+template <lob::OrderBook... Candidates>
+std::string candidates() {
+  std::string names;
+  ((names += (names.empty() ? "" : ", ") + std::string(lob::engine_name<Candidates>())), ...);
+  return names;
+}
+
 void add(lob::DiffStats& total, const lob::DiffStats& run) {
   total.commands += run.commands;
   total.events += run.events;
@@ -143,22 +155,24 @@ void print_stats(const lob::DiffStats& s) {
 }
 
 // Shrinks, prints and (with --repro) writes a divergence. Returns the exit code.
-template <lob::OrderBook Candidate>
+template <lob::OrderBook... Candidates>
 int report(const Arguments& args, const lob::EngineConfig& config,
            const std::vector<lob::Envelope>& run, const lob::Divergence& divergence,
            const lob::DiffOptions& options, const std::string& where) {
   std::cout << "result         DIFFERENT: " << where << " after command seq " << divergence.seq
             << ":\n  " << divergence.what << '\n';
   std::vector<lob::Envelope> commands = run;
+  std::string engine = divergence.engine.empty() ? args.engine : divergence.engine;
   if (args.shrink) {
     std::uint64_t tests = 0;
-    commands = lob::shrink_commands<Candidate>(config, std::move(commands), options, &tests);
-    const lob::DiffResult again = lob::diff_commands<Candidate>(config, commands, options);
+    commands = lob::shrink_commands<Candidates...>(config, std::move(commands), options, &tests);
+    const lob::DiffResult again = lob::diff_commands<Candidates...>(config, commands, options);
     std::cout << "shrunk         " << run.size() << " -> " << commands.size() << " commands ("
               << tests << " test runs)";
     if (again.divergence) {
       std::cout << "; they still differ after seq " << again.divergence->seq << ":\n  "
                 << again.divergence->what << '\n';
+      if (!again.divergence->engine.empty()) engine = again.divergence->engine;
     } else {
       std::cout << ", which no longer differ (a nondeterministic candidate?)\n";
     }
@@ -183,12 +197,12 @@ int report(const Arguments& args, const lob::EngineConfig& config,
       return static_cast<int>(ReplayStatus::OutputError);
     }
     std::cout << "repro          " << *args.repro << " (replay: lob_recover " << *args.repro
-              << " --engine " << args.engine << " --check-invariants)\n";
+              << " --engine " << engine << " --check-invariants)\n";
   }
   return static_cast<int>(ReplayStatus::Mismatch);
 }
 
-template <lob::OrderBook Candidate>
+template <lob::OrderBook... Candidates>
 int diff_journal(const Arguments& args, const std::string& path, const lob::DiffOptions& options) {
   std::ifstream in(path, std::ios::binary);
   if (!in) {
@@ -210,12 +224,21 @@ int diff_journal(const Arguments& args, const std::string& path, const lob::Diff
               << "; comparing needs every command from seq 1\n";
     return static_cast<int>(ReplayStatus::InputError);
   }
-  std::cout << "engines        reference vs " << args.engine << '\n'
+  std::cout << "engines        reference vs " << candidates<Candidates...>() << '\n'
             << "journal        " << path << '\n';
-  const lob::DiffResult r = lob::diff_commands<Candidate>(config, commands, options);
+  lob::DiffResult r;
+  try {
+    r = lob::diff_commands<Candidates...>(config, commands, options);
+  } catch (const std::invalid_argument& error) {
+    // The journal's configuration is valid (the reader checked it), so this is an engine that
+    // cannot hold it: the ladder and a price band wider than its limit.
+    std::cerr << "lob_diff: an engine cannot run the journal's configuration: " << error.what()
+              << '\n';
+    return static_cast<int>(ReplayStatus::InputError);
+  }
   print_stats(r.stats);
   if (r.divergence) {
-    return report<Candidate>(args, config, r.commands, *r.divergence, options, "the journal");
+    return report<Candidates...>(args, config, r.commands, *r.divergence, options, "the journal");
   }
   std::cout << "state_hash     " << lob::cli::hex(r.stats.state_hash) << '\n'
             << "result         identical: results, events and snapshots matched after every "
@@ -223,9 +246,9 @@ int diff_journal(const Arguments& args, const std::string& path, const lob::Diff
   return 0;
 }
 
-template <lob::OrderBook Candidate>
+template <lob::OrderBook... Candidates>
 int diff_streams(const Arguments& args, const lob::DiffOptions& options) {
-  std::cout << "engines        reference vs " << args.engine << '\n'
+  std::cout << "engines        reference vs " << candidates<Candidates...>() << '\n'
             << "workloads      "
             << (args.workload ? *args.workload : "tight, roomy, deep (seed s uses (s-1) mod 3)")
             << '\n'
@@ -235,11 +258,11 @@ int diff_streams(const Arguments& args, const lob::DiffOptions& options) {
   for (std::uint64_t seed = args.first_seed; seed < args.first_seed + args.seeds; ++seed) {
     const lob::Workload& workload = workload_for(args, seed);
     const lob::DiffResult r =
-        lob::diff_generated<Candidate>(workload, seed, args.commands, options);
+        lob::diff_generated<Candidates...>(workload, seed, args.commands, options);
     add(total, r.stats);
     if (r.divergence) {
       print_stats(total);
-      return report<Candidate>(
+      return report<Candidates...>(
           args, lob::stream_config(workload.shape, workload.capacity), r.commands, *r.divergence,
           options, "seed " + std::to_string(seed) + " (" + std::string(workload.name) + ")");
     }
@@ -257,14 +280,15 @@ int run(std::span<char* const> argv) {
     return static_cast<int>(ReplayStatus::UsageError);
   }
   lob::DiffOptions options;
-  options.candidate_name = args.engine;
   options.check_invariants = args.invariants;
-  const auto go = [&]<lob::OrderBook Candidate>(std::type_identity<Candidate> /*engine*/) {
-    return args.journal ? diff_journal<Candidate>(args, *args.journal, options)
-                        : diff_streams<Candidate>(args, options);
+  const auto go = [&]<lob::OrderBook... Candidates>(std::type_identity<Candidates>... /*engines*/) {
+    return args.journal ? diff_journal<Candidates...>(args, *args.journal, options)
+                        : diff_streams<Candidates...>(args, options);
   };
-  return args.engine == "pooled" ? go(std::type_identity<lob::PooledBook>{})
-                                 : go(std::type_identity<lob::ReferenceBook>{});
+  if (args.engine == "pooled") return go(std::type_identity<lob::PooledBook>{});
+  if (args.engine == "ladder") return go(std::type_identity<lob::LadderBook>{});
+  if (args.engine == "reference") return go(std::type_identity<lob::ReferenceBook>{});
+  return go(std::type_identity<lob::PooledBook>{}, std::type_identity<lob::LadderBook>{});
 }
 
 }  // namespace

@@ -34,7 +34,7 @@ constexpr std::string_view kUsage =
     "                          is applied\n"
     "  --snapshot-dir DIR      write DIR/snapshot-<seq>.csv after the last command, and after\n"
     "  --snapshot-every N      every N-th command when N is given\n"
-    "  --engine NAME           reference (default) or pooled\n"
+    "  --engine NAME           reference (default), pooled or ladder\n"
     "  --max-orders N          capacity limits (defaults: 100000 orders, 10000 levels,\n"
     "  --max-levels N          1024 participants)\n"
     "  --max-participants N\n"

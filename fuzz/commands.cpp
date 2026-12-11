@@ -2,9 +2,10 @@
 //
 // Properties: parsing never crashes, hangs or allocates without bound (CodecError is the only
 // allowed failure); parse -> format -> parse is the identity; every parsed command is applied to
-// the reference and the pooled engine, which return the same result and events and hold the same
-// book after each (differential fuzzing), with both engines' invariants intact; a rejected command
-// never changes liquidity.
+// the reference, pooled and ladder engines in lockstep, which return the same result and events
+// and hold the same book after each (differential fuzzing), with every engine's invariants intact;
+// a rejected command never changes liquidity. The ladder allocates a level per tick, so it joins
+// only when the input's price band is at most kLadderTicks wide, to keep each run fast.
 
 #include <cstddef>
 #include <cstdint>
@@ -15,6 +16,7 @@
 #include "common.hpp"
 #include "lob/codec.hpp"
 #include "lob/differential.hpp"
+#include "lob/ladder_book.hpp"
 #include "lob/pooled_book.hpp"
 #include "lob/reference_book.hpp"
 
@@ -26,24 +28,19 @@ using lob::fuzz::require;
 constexpr lob::Capacity kCapacity{
     .max_live_orders = 16, .max_price_levels = 8, .max_participants = 8};
 constexpr int kMaxCommands = 2000;
+constexpr lob::Price kLadderTicks = 1 << 16;
 
-void run(const std::string& input) {
-  std::istringstream in(input);
-  std::optional<lob::CommandReader> reader;
-  try {
-    reader.emplace(in);
-  } catch (const lob::CodecError&) {
-    return;
-  }
-  lob::DiffOptions options;
-  options.candidate_name = "pooled";
-  lob::detail::DiffPair<lob::PooledBook> engines(
-      lob::EngineConfig{reader->header().instrument, kCapacity}, options);
+// Applies the reader's commands to the reference engine and `Candidates` in lockstep.
+template <lob::OrderBook... Candidates>
+void run_engines(lob::CommandReader& reader) {
+  const lob::DiffOptions options;
+  lob::detail::Lockstep<Candidates...> engines(
+      lob::EngineConfig{reader.header().instrument, kCapacity}, options);
   lob::DiffStats stats;
   for (int i = 0; i < kMaxCommands; ++i) {
     std::optional<lob::Envelope> envelope;
     try {
-      envelope = reader->next();
+      envelope = reader.next();
     } catch (const lob::CodecError&) {
       return;
     }
@@ -58,6 +55,22 @@ void run(const std::string& input) {
       require(after.bids == before.bids && after.asks == before.asks,
               "a rejected command changed liquidity");
     }
+  }
+}
+
+void run(const std::string& input) {
+  std::istringstream in(input);
+  std::optional<lob::CommandReader> reader;
+  try {
+    reader.emplace(in);
+  } catch (const lob::CodecError&) {
+    return;
+  }
+  const lob::InstrumentConfig& instrument = reader->header().instrument;
+  if (instrument.max_price - instrument.min_price < kLadderTicks) {
+    run_engines<lob::PooledBook, lob::LadderBook>(*reader);
+  } else {
+    run_engines<lob::PooledBook>(*reader);
   }
 }
 

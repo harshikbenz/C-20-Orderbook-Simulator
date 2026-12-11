@@ -15,13 +15,14 @@
 #include "lob/commands.hpp"
 #include "lob/config.hpp"
 #include "lob/events.hpp"
+#include "lob/ladder_book.hpp"
 #include "lob/pooled_book.hpp"
 #include "lob/reference_book.hpp"
 #include "lob/snapshot.hpp"
 
 namespace lob::test {
 
-using Engines = ::testing::Types<ReferenceBook, PooledBook>;
+using Engines = ::testing::Types<ReferenceBook, PooledBook, LadderBook>;
 
 struct VectorSink {
   std::vector<Event> events;

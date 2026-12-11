@@ -40,7 +40,7 @@ add_library(
   src/common/snapshot_io.cpp
   src/common/text_io.cpp
   src/common/validation.cpp
-  src/pooled/book.cpp
+  src/pooled/engine.cpp
   src/reference/book.cpp
   src/tools/differential.cpp
   src/tools/replay.cpp)

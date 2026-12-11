@@ -6,6 +6,7 @@
 #include <new>
 #include <optional>
 #include <ostream>
+#include <stdexcept>
 #include <string>
 #include <type_traits>
 #include <utility>
@@ -16,6 +17,7 @@
 #include "lob/codec.hpp"
 #include "lob/hash.hpp"
 #include "lob/journal.hpp"
+#include "lob/ladder_book.hpp"
 #include "lob/pooled_book.hpp"
 #include "lob/reference_book.hpp"
 #include "lob/snapshot_io.hpp"
@@ -23,7 +25,7 @@
 namespace lob {
 namespace {
 
-constexpr std::array<std::string_view, 2> kEngines{"reference", "pooled"};
+constexpr std::array<std::string_view, 3> kEngines{"reference", "pooled", "ladder"};
 
 struct BufferSink {
   std::vector<Event> events;
@@ -171,15 +173,21 @@ std::optional<std::string> unknown_engine(const std::string& engine) {
   return "unknown engine '" + engine + "' (available: " + names + ")";
 }
 
-// Calls run(std::type_identity<Book>{}) for the engine `name` names (already checked).
+// Calls run(std::type_identity<Book>{}) for the engine `name` names (already checked). The
+// configuration and any snapshot were validated before, so an engine constructor can only fail
+// because this engine cannot hold the configuration: memory, or the ladder's price band limit.
 template <class Run>
 ReplaySummary with_engine(const std::string& name, const Run& run) {
   try {
     if (name == "pooled") return run(std::type_identity<PooledBook>{});
+    if (name == "ladder") return run(std::type_identity<LadderBook>{});
     return run(std::type_identity<ReferenceBook>{});
   } catch (const std::bad_alloc&) {
     return failure(ReplayStatus::InputError,
                    "the " + name + " engine could not allocate memory for the configured capacity");
+  } catch (const std::invalid_argument& error) {
+    return failure(ReplayStatus::InputError,
+                   "the " + name + " engine cannot run this configuration: " + error.what());
   }
 }
 

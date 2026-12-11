@@ -8,6 +8,7 @@ add_executable(
   unit/test_journal.cpp
   unit/test_snapshot_io.cpp
   unit/test_pooled_parts.cpp
+  unit/test_level_stores.cpp
   golden/test_golden_fixture.cpp
   golden/test_golden_engine.cpp
   differential/test_differential.cpp

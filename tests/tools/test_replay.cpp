@@ -7,6 +7,7 @@
 #include <fstream>
 #include <sstream>
 #include <string>
+#include <string_view>
 #include <vector>
 
 #include "lob/codec.hpp"
@@ -154,8 +155,50 @@ TEST(Replay, UnknownEngineIsAUsageError) {
   const ReplaySummary s = replay(in, options);
   EXPECT_EQ(s.status, ReplayStatus::UsageError);
   EXPECT_NE(s.message.find("turbo"), std::string::npos);
-  EXPECT_NE(s.message.find("reference, pooled"), std::string::npos) << s.message;
-  EXPECT_EQ(engine_names().size(), 2U);
+  EXPECT_NE(s.message.find("reference, pooled, ladder"), std::string::npos) << s.message;
+  EXPECT_EQ(engine_names().size(), 3U);
+}
+
+TEST(Replay, EveryEngineReproducesTheGoldenRun) {
+  for (const std::string_view engine : engine_names()) {
+    SCOPED_TRACE(std::string(engine));
+    std::istringstream in(read_file(kFixtures / "golden.csv"));
+    std::ifstream expected(kFixtures / "expected_events.csv", std::ios::binary);
+    ReplayOptions options;
+    options.engine = std::string(engine);
+    options.expected_events = &expected;
+    options.check_invariants = true;
+    const ReplaySummary s = replay(in, options);
+    EXPECT_EQ(s.status, ReplayStatus::Ok) << s.message;
+    EXPECT_EQ(s.events_hash, 0x604429af083dd9eaULL);
+    EXPECT_EQ(s.state_hash, 0x57df9149cfe63eb2ULL);
+  }
+}
+
+// The ladder allocates a level per tick, so it refuses a band wider than its limit as an input
+// error naming the reason; the other engines run the same file.
+TEST(Replay, TheLadderRefusesAPriceBandWiderThanItsLimit) {
+  std::string commands = read_file(kFixtures / "golden.csv");
+  const std::string from = "max_price=10000,";
+  const auto at = commands.find(from);
+  ASSERT_NE(at, std::string::npos);
+  commands.replace(at, from.size(), "max_price=9000000,");
+  for (const std::string_view engine : engine_names()) {
+    SCOPED_TRACE(std::string(engine));
+    std::istringstream in(commands);
+    ReplayOptions options;
+    options.engine = std::string(engine);
+    const ReplaySummary s = replay(in, options);
+    if (engine == "ladder") {
+      EXPECT_EQ(s.status, ReplayStatus::InputError);
+      EXPECT_NE(s.message.find("the ladder engine cannot run this configuration"),
+                std::string::npos)
+          << s.message;
+      EXPECT_NE(s.message.find("9000000 ticks"), std::string::npos) << s.message;
+    } else {
+      EXPECT_EQ(s.status, ReplayStatus::Ok) << s.message;
+    }
+  }
 }
 
 TEST(Replay, UnwritableOutputIsAnOutputError) {

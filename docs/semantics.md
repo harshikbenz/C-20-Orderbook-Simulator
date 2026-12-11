@@ -4,9 +4,9 @@ This document is the authority for what every engine (reference, pooled, ladder)
 golden fixtures in `fixtures/` and every differential test check against it. Where it departs from
 the original spec (v1.0, 6 Dec 2026), section 13 lists the change and the reason.
 
-Status: Phase 3. The matching rules (Phase 1) and the journal, snapshot and recovery rules of
-section 14 (Phase 2) are implemented by the reference and pooled engines, checked by `ctest`, and
-compared command by command by the differential runner (`lob_diff`, gate A3).
+Status: Phase 3b. The matching rules (Phase 1) and the journal, snapshot and recovery rules of
+section 14 (Phase 2) are implemented by the reference, pooled and ladder engines, checked by
+`ctest`, and compared command by command by the differential runner (`lob_diff`, gate A3).
 
 ---
 

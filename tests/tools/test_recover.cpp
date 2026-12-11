@@ -11,6 +11,7 @@
 #include <sstream>
 #include <streambuf>
 #include <string>
+#include <string_view>
 #include <system_error>
 #include <utility>
 #include <vector>
@@ -294,10 +295,10 @@ TEST(Replay, ACommandThatCannotBeJournaledIsNotApplied) {
   EXPECT_EQ(s.state_hash, expected.state_hash) << "command 4 changed the book without a record";
 }
 
-// Snapshots and journals are engine-neutral: a run written by either engine recovers, from any
-// snapshot, on either engine to the same events and final state. Generated streams, so the
+// Snapshots and journals are engine-neutral: a run written by any engine recovers, from any
+// snapshot, on every engine to the same events and final state. Generated streams, so the
 // snapshots hold deep books, partially filled orders and (on the tight workload) a full pool.
-TEST(Recover, EitherEngineRestartsTheOthersRun) {
+TEST(Recover, EveryEngineRestartsEveryEnginesRun) {
   constexpr std::uint64_t kCommands = 1'500;
   constexpr std::uint64_t kEvery = 250;
   for (const Workload& workload : standard_workloads()) {
@@ -316,7 +317,8 @@ TEST(Recover, EitherEngineRestartsTheOthersRun) {
     write_command_header(csv, CommandFileHeader{.instrument = config.instrument});
     for (const Envelope& envelope : writable) write_command(csv, envelope);
 
-    for (const std::string writer : {"reference", "pooled"}) {
+    for (const std::string_view writer_name : engine_names()) {
+      const std::string writer(writer_name);
       const TempDir dir("recover_cross_" + std::string(workload.name) + "_" + writer);
       std::istringstream commands(csv.str());
       std::ostringstream journal;
@@ -332,7 +334,8 @@ TEST(Recover, EitherEngineRestartsTheOthersRun) {
       ASSERT_EQ(run.status, ReplayStatus::Ok) << run.message;
       ASSERT_EQ(run.snapshots_written, kCommands / kEvery);
 
-      for (const std::string reader : {"reference", "pooled"}) {
+      for (const std::string_view reader_name : engine_names()) {
+        const std::string reader(reader_name);
         for (Seq k = kEvery; k <= kCommands; k += kEvery) {
           SCOPED_TRACE(std::string(workload.name) + ": " + writer + " run, snapshot " +
                        std::to_string(k) + ", recovered by " + reader);

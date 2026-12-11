@@ -46,10 +46,11 @@ built yet. Nothing here should be described as a finished feature.
   form), so it runs in its own test executable, and counts only inside `apply()`: building a book,
   `snapshot()` and `check_invariants()` allocate by design. Memory obtained by calling `malloc`
   directly would not be counted; the engine has no such call.
-- **The engines share their field validation.** Both call the same functions in
+- **The engines share their field validation.** All of them call the same functions in
   `lob/validation.hpp`, so the differential test cannot catch a bug there. The golden trace and
   the lifecycle tests, written by hand from the contract, cover those checks instead. Matching,
-  resting, cancelling, replacing, capacity and restore are written separately in each engine.
+  resting, cancelling, replacing, capacity and restore are written twice: once in the reference
+  engine, and once in the core the pooled and ladder engines share.
 - **Differential coverage is as good as the generator.** The streams come from a seeded
   generator with three workloads (tight capacity, default capacity, deep book) and a fixed mix
   of order types, cancels, reduces, replaces and malformed commands. Behaviour that the generator
@@ -92,19 +93,50 @@ built yet. Nothing here should be described as a finished feature.
   line, so its instrument is validated with the default capacity when it is read, before
   `lob_replay --max-*` applies. An instrument valid only with a smaller capacity is refused.
 
+## Ladder engine and three-way testing (Phase 3b)
+
+- **Memory follows the price band, not the book.** The ladder keeps a 24-byte level record for
+  every tick between `min_price` and `max_price`, occupied or not: 24 MB for the default band of
+  1,000,000 ticks, on top of the ~23 MB the pooled and ladder engines share. A sparse book on a
+  wide band pays for every empty tick.
+- **The band is limited to 2^22 ticks** (4,194,304, about 100 MB of records). A wider band is
+  refused when the engine is built; `lob_replay`, `lob_recover` and `lob_diff` report it as an
+  input error naming the band. The reference and pooled engines have no such limit. There is no
+  sparse or paged fallback, and no recentring of a ladder around the current price.
+- **Building a ladder zeroes the whole band.** That is a one-time cost when the book is built or
+  restored, proportional to the band. The shrinker in `lob_diff` builds engines thousands of times
+  and pays it each time.
+- **The ladder's self-check is O(ticks).** `check_invariants()` compares every tick record with
+  both bitmaps. That is cheap for the narrow bands of the tests and generated workloads, and slow
+  with `--check-invariants` on a wide band.
+- **The pooled and ladder engines share their matching code.** They are one class template over
+  two level stores, so comparing them with each other only tests the stores. Their independence
+  comes from the reference engine: both are compared with it, so a bug in the shared core would
+  show up as both disagreeing with the reference at once.
+- **Snapshots of the pooled engine are now O(L log L) in levels.** Walking a side goes through the
+  store's `next_worse()`, a binary search in the sorted array, where it used to be a plain loop.
+  Snapshots and self-checks are not on the matching path, and `apply()` times the same as in
+  Phase 3. The A3 run, which snapshots and checks after every command, takes about 10 s for the
+  pooled engine where it took 8 s.
+- **The fuzz target runs the ladder only on narrow bands.** It joins the comparison when the input's
+  band is at most 65,536 ticks, to keep each fuzz input fast; on wider bands only the pooled engine
+  is compared with the reference.
+- **No speed claim.** Whether the ladder's O(1) level operations beat the sorted arrays' short
+  shifts on realistic books is measured in Phase 5, not assumed here.
+
 ## Fuzzing
 
 - **Coverage-guided fuzzing runs only in Linux CI**, for 60 seconds per target per push: a smoke
   budget, not a long campaign. Apple clang ships no libFuzzer, so locally and in the other CI jobs
   the targets link a deterministic mutation driver (`fuzz/standalone_main.cpp`, 20,000 inputs per
   `ctest` run, under ASan + UBSan in the `asan` preset) that has no coverage feedback.
-- **The commands target is also a differential test.** Each parsed command goes to both engines,
-  which must agree on results, events and snapshots. It uses a small capacity (16 orders, 8
+- **The commands target is also a differential test.** Each parsed command goes to the reference
+  engine and the candidates (pooled, and ladder on bands of at most 65,536 ticks), which must agree
+  on results, events and snapshots. It uses a small capacity (16 orders, 8
   levels) so capacity rejects are reachable, which means it rarely builds a deep book.
 
-## Not built yet (as of Phase 3)
+## Not built yet (as of Phase 3b)
 
-- No tick-ladder engine or three-way differential test (Phase 3b).
 - No simulator, market-data feed, strategy, risk checks, or ledger (Phase 4).
 - No benchmarks, profiling, or report (Phase 5).
 
