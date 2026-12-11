@@ -73,8 +73,9 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - { target: commands, seeds: fixtures/golden.csv }
-          - { target: codec, seeds: fixtures/expected_events.csv }
+          - { target: commands, seeds: fixtures/golden.csv, dict: fuzz/lob.dict }
+          - { target: codec, seeds: fixtures/expected_events.csv, dict: fuzz/lob.dict }
+          - { target: sim_config, seeds: configs/*.json, dict: fuzz/sim_config.dict }
     steps:
       - uses: actions/checkout@v5
       - uses: actions/setup-python@v6
@@ -94,7 +95,7 @@ jobs:
           mkdir -p work/corpus work/artifacts
           cp fuzz/corpus/${{ matrix.target }}/* ${{ matrix.seeds }} work/corpus/
           build/fuzz/fuzz/fuzz_${{ matrix.target }} work/corpus \
-            -dict=fuzz/lob.dict -max_len=8192 -max_total_time=60 -timeout=10 \
+            -dict=${{ matrix.dict }} -max_len=8192 -max_total_time=60 -timeout=10 \
             -rss_limit_mb=2048 -print_final_stats=1 -artifact_prefix=work/artifacts/
       - name: Upload crashing inputs
         if: failure()

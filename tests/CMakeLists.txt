@@ -17,10 +17,15 @@ add_executable(
   engine/test_restore.cpp
   engine/test_extremes.cpp
   tools/test_replay.cpp
-  tools/test_recover.cpp)
+  tools/test_recover.cpp
+  sim/test_feed.cpp
+  sim/test_ledger_risk.cpp
+  sim/test_simulator.cpp
+  sim/test_config_json.cpp)
 target_link_libraries(lob_tests PRIVATE lob::core GTest::gtest_main)
 target_include_directories(lob_tests PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
-target_compile_definitions(lob_tests PRIVATE LOB_FIXTURES_DIR="${PROJECT_SOURCE_DIR}/fixtures")
+target_compile_definitions(lob_tests PRIVATE LOB_FIXTURES_DIR="${PROJECT_SOURCE_DIR}/fixtures"
+                                            LOB_CONFIGS_DIR="${PROJECT_SOURCE_DIR}/configs")
 lob_set_project_warnings(lob_tests)
 
 # Gate LOB-A11 in its own executable: support/alloc_counter.cpp replaces the global operator new,
@@ -73,3 +78,15 @@ if(Python3_FOUND)
 else()
   message(WARNING "python3 not found: skipping canonical_hash_python_crosscheck")
 endif()
+
+# The simulator end to end. Gate A10: the smoke configuration's pinned hash, on the default engine
+# (the C++ test ShippedConfigs.SmokeRunIsPinnedOnEveryEngine checks all three).
+add_test(NAME lob_simulate_smoke COMMAND lob_simulate --config ${PROJECT_SOURCE_DIR}/configs/smoke.json)
+set_tests_properties(lob_simulate_smoke PROPERTIES PASS_REGULAR_EXPRESSION
+                                                   "sim_hash +0x869d8ee251c60368")
+add_test(NAME lob_simulate_usage_error COMMAND lob_simulate --bogus x)
+set_tests_properties(lob_simulate_usage_error PROPERTIES WILL_FAIL TRUE)
+# The artifacts: lob_recover rebuilds the run from journal.csv and must reproduce events.csv.
+add_test(NAME lob_simulate_artifacts_recover
+         COMMAND sh -c "\"$<TARGET_FILE:lob_simulate>\" --config \"${PROJECT_SOURCE_DIR}/configs/smoke.json\" --out \"${CMAKE_CURRENT_BINARY_DIR}/sim_smoke\" > /dev/null && \"$<TARGET_FILE:lob_recover>\" \"${CMAKE_CURRENT_BINARY_DIR}/sim_smoke/journal.csv\" --check-invariants --expect \"${CMAKE_CURRENT_BINARY_DIR}/sim_smoke/events.csv\"")
+set_tests_properties(lob_simulate_artifacts_recover PROPERTIES PASS_REGULAR_EXPRESSION "result +ok")

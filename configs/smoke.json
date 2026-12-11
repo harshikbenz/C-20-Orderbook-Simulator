@@ -1,0 +1,21 @@
+{
+  "seed": 7,
+  "duration_ns": 100000000,
+  "drain_ns": 50000000,
+  "fair_value": { "jump_per_mille": 20, "jump_ticks": 6 },
+  "background": {
+    "participants": 4,
+    "mean_interval_ns": 200000,
+    "burst_every_ns": 20000000,
+    "burst_length_ns": 2000000
+  },
+  "informed": { "participants": 1, "threshold_ticks": 1 },
+  "invalid": { "interval_ns": 2000000 },
+  "market_maker": {
+    "latency": { "order_ns": 50000, "market_data_ns": 50000, "report_ns": 50000, "jitter_ns": 10000 }
+  },
+  "risk": { "max_position": 40 },
+  "fees": { "per_fill": 1, "per_lot": 0 },
+  "emergency_stop_ns": 80000000,
+  "terminal": "flatten"
+}

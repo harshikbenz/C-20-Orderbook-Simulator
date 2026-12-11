@@ -281,15 +281,178 @@ The build sets `-ffp-contract=off` so that any floating-point code that does exi
 into FMA instructions differently on arm64 and x86-64. Pinned output sequences in
 `tests/unit/test_rng.cpp` are the cross-platform contract.
 
-## 11. Simulator delivery rules (Phase 4 preview)
+## 11. Simulator contract
 
-- Virtual time is an integer nanosecond clock; it is never mixed with the benchmark's physical clock.
-- Events are scheduled by `(time_ns, phase, insertion_seq)`; at equal time: exchange arrivals, then
-  report deliveries, then strategy callbacks. A strategy-generated arrival is at least 1 ns later.
-- **Per-session FIFO (spec fix F2).** Each participant's messages travel over one ordered session,
-  like a TCP connection: `arrival_i = max(send_i + latency_i, arrival_{i-1} + 1 ns)`. Jitter can
-  delay messages but never reorders them, so a cancel can never overtake the order it cancels.
-- The strategy sees the market only through the delayed public feed and its own delayed reports.
+The simulator (`include/lob/sim/`, `lob_simulate`) drives one matching engine with simulated
+participants on a virtual clock. Everything below holds for every engine; the run is a function of
+the configuration alone.
+
+### 11.1 Clock and scheduling
+
+- Virtual time is an integer nanosecond clock, never mixed with a physical clock.
+- Everything that happens is a scheduled item, processed in `(time_ns, phase, insertion order)`.
+  The phases at one instant are: **arrivals** at the exchange, then **deliveries** (market data and
+  execution reports) to participants, then **callbacks** (timers, the emergency stop, the end of
+  trading).
+- A participant acts only inside a delivery or a callback, and anything it sends arrives at least
+  1 ns later; a timer must be set for a time after now. Nothing reacts in the instant it happens.
+
+### 11.2 Sessions and delays
+
+Each participant has three one-way channels with its own delays (`Latency`): orders to the
+exchange, market data from it, execution reports from it. A delay is fixed, or fixed plus a seeded
+jitter drawn uniformly from `[0, jitter_ns]`.
+
+- **Orders (per-session FIFO, spec fix F2):** `arrival_i = max(send_i + delay + jitter_i,
+  arrival_{i-1} + 1 ns)`. Jitter delays messages but never reorders them, so a cancel never
+  overtakes the order it cancels.
+- **Market data and reports:** `delivery_i = max(exchange_time + delay + jitter_i,
+  delivery_{i-1})`; equal times keep insertion order, so a command's reports arrive together and
+  in engine order. The two channels are independent: a participant may see a trade in the feed
+  before or after its own fill report, as on a real venue.
+
+### 11.3 The exchange step
+
+On each arrival the exchange assigns the next sequence number, stamps the arrival time as
+`exchange_time`, applies the command, and appends it to the journal (so `lob_recover` can rebuild
+the run). Then it:
+
+1. routes every event as an execution report: a `TRADE` to both the taker (`participant`) and the
+   maker (`other_participant`), every other event to `participant`;
+2. publishes the command's L3 feed batch (11.4) to every subscriber;
+3. records the ground truth: each participant's position and cash at the moment of each fill
+   (the *truth ledger*), the quantity each has resting, and the mid after the command.
+
+### 11.4 L3 market data (gate A9)
+
+The feed is anonymous and order by order. Each batch carries the command's `seq` and time, and
+consecutive `feed_seq` numbers:
+
+| Event | Message | Fields |
+|---|---|---|
+| `RESTED` | `Add` | order ID, side, price, quantity |
+| `TRADE` | `Execute` | the **maker's** order ID, side and leaves; fill price and quantity |
+| `REDUCED` | `Reduce` | order ID, quantity removed, leaves |
+| `CANCELLED`, `REPLACED` | `Delete` | order ID, quantity removed (leaves 0) |
+| `ACK`, `REJECT`, `EXPIRED` | none | they never change the book |
+
+A client book (`FeedBook`) applies batches strictly: a sequence gap, an unknown order, a side or
+price that differs, or leaves that do not add up is an error. **Gate A9:** with `check_feed`, an
+exchange-side client book applies every batch and must equal the engine's snapshot (every price
+level, the FIFO order of order IDs, and every order's leaves) after every command.
+
+### 11.5 Participants
+
+Participant 1 is the strategy. After it come the background traders, the informed traders, and
+the invalid-command sender, in that order. Each draws randomness only from its own generator,
+seeded from the run seed and its participant ID.
+
+- **Fair value:** a hidden integer random walk, stepping every `step_ns` by one tick (with
+  `move_per_mille` chance) or by `jump_ticks` (with `jump_per_mille`), kept inside the band. An
+  agent can read the value *now*; nothing can read a future value.
+- **Background traders** rest GTC limits at `fair ∓ (spread + U[0, depth])`, cancel and replace
+  their own resting orders, and send market orders on a random side, with configurable weights,
+  sizes, an order cap, and periodic bursts. They choose cancel and replace targets from their own
+  delivered reports (a generator-side live-order model), so a target can have filled unseen, and
+  the exchange then rejects the command (`UNKNOWN_ORDER`): a natural race.
+- **Informed traders** see the fair value at once and the book after their feed delay. When the
+  best ask is at least `threshold` below fair value they buy with a limit IOC at `fair -
+  threshold` (sells are symmetric), at most once per `interval_ns`. They are what makes a slow
+  quote lose money.
+- **The invalid-command sender** sends only commands the engine must reject (unknown cancels,
+  reduces and replaces, reused client IDs, zero or oversized quantities, prices outside the band,
+  market orders that are not IOC). Every one is rejected; the tests check it.
+
+### 11.6 Strategies and the risk gateway
+
+A strategy sees its client book (rebuilt from its delayed feed), its own delivered reports, the
+ledger of its delivered fills, and its gateway; never the fair value or the exchange's book. Every
+command goes through the gateway first. A refusal is returned at once, locally, and nothing is
+sent. On each delivery the host updates the gateway, then marks the ledger, then calls the
+strategy.
+
+The gateway checks maximum order size, the number of tracked orders, a price collar around the
+observed mid (exact at a half-tick mid), and inventory with the worst case of every outstanding
+order. An admitted order **reserves** its quantity on its side:
+
+    buy:  known_position + reserved_buy  + qty <= max_position
+    sell: known_position - reserved_sell - qty >= -max_position
+
+A reservation shrinks **only on a definitive report**: a fill (the quantity moves into the known
+position), an expiry, a reduce, a cancel, a replace (for the old order), or a reject. Sending a
+cancel releases nothing, because the order can still fill until its `CANCELLED` arrives. A replace
+reserves the new order while the old one stays reserved, because the old order can fill before
+the replace arrives and the new one can fill after.
+
+**The guarantee, checked after every command and every strategy callback:**
+
+    true_position + resting_buys  + buys_in_flight  <= known_position + reserved_buy  <= max
+    true_position - resting_sells - sells_in_flight >= known_position - reserved_sell >= -max
+
+where the left side is the exchange's ground truth (every fill made, even if unreported). After the
+drain the reservations equal the strategy's resting orders exactly. *Can a delayed cancel
+acknowledgement release risk too early?* No: nothing is released until the report arrives, and a
+gateway that released on sending would break the inequality at the next fill (a test and a mutant
+show it).
+
+The **emergency stop** stops the gateway (only cancels, and IOC orders that reduce the position,
+pass) and cancels every tracked order. The cancels take their order delay to arrive, so fills
+already in flight still land: the result reports the true position at the stop, the fills after
+it, and the largest position afterwards.
+
+### 11.7 The market maker
+
+The default strategy quotes one order per side around the market mid `m`, which excludes its own
+quotes. With inventory `q`, half-spread `h` and skew `k` (in milliticks per lot):
+
+    bid = floor(m - h - k q)        ask = ceil(m + h - k q)
+
+computed exactly in 1/2000 tick. Each side's size is `min(quote_qty, inventory_cap ∓ q)`; at the
+cap that side is withdrawn. Each side moves through Idle → PendingNew → Live → PendingReplace or
+PendingCancel, and client order IDs version the quotes, so a late report about an older quote is
+ignored. It requotes (by `Replace`, post-only) only when a target price or size changes or after a
+fill, at most once per `throttle_ns`. If the gateway refuses a replace, it cancels and quotes again
+from Idle; if it refuses a new quote, that side waits until the inventory changes.
+
+### 11.8 Ledger and P&L
+
+Cash is an integer in currency subunits: a fill of `q` lots at `p` ticks moves `p × q ×
+tick_value`, checked for overflow, and a declared fee (`per_fill` plus `per_lot × q`) is charged on
+every fill. A `TRADE` is booked once per participant, on its own side. Realized P&L closes
+positions first in, first out, before fees. Equity is `cash + position × mid`; a mid can be half a
+tick, so equity is kept in half subunits and prints exactly (`-12.5`). The mark is the last mid the
+strategy observed with both sides; if its book lacks a side at the end, the mark is the last valid
+one and is labelled stale. Drawdown is measured on every delivery.
+
+From the exchange's ground truth the result also reports **spread capture** (each fill against
+the true mid just before it) and **markouts** 1, 10 and 100 ms later, against the true mid and
+against the hidden fair value, counting only fills whose horizon ended before the run did.
+
+**Reconciliation:** after the drain, every participant's delivered ledger must equal its truth
+ledger (position, cash, fees, realized, volume, fills). A difference is an error.
+
+### 11.9 End of the run
+
+At `duration_ns` trading ends: agents stop starting activity, and the strategy's gateway stops and
+cancels everything outstanding. In-flight messages then drain for up to `drain_ns`. The terminal
+inventory is never liquidated by invention:
+
+- `mark_to_market`: kept, and valued at the mark, labelled as a mark, not a realized result;
+- `flatten`: once every order is definitively closed, market IOC orders (at most the gateway's
+  order size each) close the position; if the book runs out, the residual is reported.
+
+A run that does not drain in time is reported (`drained = false`), and reconciliation is skipped.
+
+### 11.10 Determinism (gate A10) and configuration
+
+No floating point, no wall clock, no unordered iteration that reaches an output, and every tie
+broken by insertion order: the same configuration gives the same journal, events, feed, ledgers
+and `sim_hash` on macOS and Linux, in every build type, and on every engine (all three are pinned
+by a test). Configuration files are a strict JSON subset: objects, integers, strings and booleans
+only (no floats); unknown or duplicate keys, trailing commas, `null`, arrays and `\u` escapes are
+refused with their line and column; every key is optional; the result must pass `validate()`.
+The canonical form (`to_json`, written as `config.json`) lists every key, and its FNV-1a hash
+identifies the workload.
 
 ## 12. Golden trace (spec section 04)
 

@@ -23,11 +23,12 @@ Public or synthetic data only. Benchmarks are machine-specific and always state 
 | 2 | Invariants, bounded parsing, journal/snapshot, crash recovery, parser fuzzing; `lob_recover` | LOB-A4–A6 | **done** |
 | 3 | Pooled engine, open-addressed index, allocation counter, differential runner + shrinker; `lob_diff` | LOB-A3–A6, A11 | **done** |
 | 3b | Tick-ladder engine (shared preallocated core, per-tick levels + bitmaps), three-way differential tests | LOB-A3, A11 | **done** |
-| 4 | Simulator: L3 feed + client book, latency, informed flow, market maker, risk, ledger | LOB-A7, A9, A10 | next |
-| 5 | Workload matrix, latency histograms, open-loop load, profiling, report, replay viewer | LOB-A8 | |
+| 4 | Simulator: L3 feed + client book, latency, informed flow, market maker, risk, ledger; `lob_simulate` | LOB-A7, A9, A10 | **done** |
+| 5 | Workload matrix, latency histograms, open-loop load, profiling, report, replay viewer | LOB-A8 | next |
 
-The full contract is [docs/semantics.md](docs/semantics.md); how the engines are built, and why,
-is in [docs/design.md](docs/design.md); what is not done yet is in
+The full contract is [docs/semantics.md](docs/semantics.md). How the engines are built, and why,
+is in [docs/design.md](docs/design.md); the simulator's design is in
+[docs/simulator.md](docs/simulator.md); what is not done yet is in
 [docs/limitations.md](docs/limitations.md).
 
 ## Build and test
@@ -47,7 +48,7 @@ cmake --preset release && cmake --build --preset release && ctest --preset relea
 
 `debug`, `asan` and `release` build into `build/<preset>/`. Never benchmark the `asan` build.
 
-The parser fuzz targets run in every preset as `ctest` smoke tests (a deterministic mutation
+The parser fuzz targets (commands, events and simulator configurations) run in every preset as `ctest` smoke tests (a deterministic mutation
 driver, 20,000 inputs each). Coverage-guided fuzzing needs a clang with libFuzzer, which Apple
 clang lacks; CI runs it on Linux for 60 seconds per target:
 
@@ -151,6 +152,71 @@ also writes it as a journal for `lob_recover`. `--journal FILE` compares the eng
 journal instead. `--seeds`, `--first-seed`, `--commands` and `--workload` select the streams.
 Exit codes: 0 identical, 1 different, 2 usage error, 3 input error, 4 output error.
 
+## Run the simulator
+
+`lob_simulate` runs one engine inside a small market with a virtual clock: a hidden fair value,
+background traders, informed traders who see the fair value before anyone else, a sender of
+invalid commands, and a market maker behind a pre-trade risk gateway. Every participant has its
+own order, market-data and report delays. Everything is integer, and the run is a function of the
+configuration file alone.
+
+```bash
+build/release/lob_simulate --config configs/demo.json
+```
+
+The summary (shortened here) covers the five things the specification asks the demo to show:
+
+```
+[delayed observation: market maker]
+latency           orders 50 us, market data 50 us, reports 50 us, jitter up to 0 us
+stale_view_fills  77 of 401 fills hit while its book showed an older mid
+
+[inventory-aware quoting]
+rule              floor/ceil(mid -/+ 2 - 0.010 x inventory), 10 lots, inventory cap 60
+updates           605 (skewed by inventory 307, shrunk by the cap 0; 479 deferred by the 1000 us throttle)
+
+[cancel/fill races]
+races             13 fills hit an order whose cancel or replace was in flight
+too_late          27 cancels or replaces arrived after their order had filled
+
+[risk gateway]
+rejections        89 position_limit
+emergency_stop    at 0.800000000 s: true position 13; 1 fills landed after the stop (its cancels were still in flight); max |position| afterwards 13
+
+[market maker P&L] (its delivered fills; currency subunits)
+cash              -1267 (after fees)
+equity            -1267 = cash + position x mid 10054 (MARK, last observed mid; not realized)
+terminal          flatten: 1 market IOC orders, residual 0 lots
+spread_capture    5225 (fills against the true mid)
+markout_100ms     vs mid -1758.5, vs fair value -1630 (400 fills)
+
+[reconciliation]
+ledgers           delivered fills = exchange ground truth for all 12 participants (position, cash, fees, volume)
+gate_A9           the feed-built book matched the engine after all 27742 commands
+risk_check        worst-case exposure within the reservations after every command and callback
+
+[hashes]
+sim_hash          0x2d6eeb5ab78895d1
+```
+
+The market maker earns the spread (positive spread capture) but loses it again to informed flow
+(negative 100 ms markouts). That is the adverse selection the fair value and the informed traders
+are there to create. The run takes 0.07 s in release on an M1, or 0.40 s with every live check on
+(the feed-book comparison after every command, the engines' self-checks and the exposure check),
+which `checks` in the configuration turns off. The `sim_hash` is the same either way and on every
+engine (`--engine reference|pooled|ladder`).
+
+`--seed N` and `--duration-ms N` override the configuration. `--out DIR` writes the run's
+artifacts: `config.json` (canonical, every key), `journal.csv` (which `lob_recover` replays to the
+same events), `events.csv`, `snapshot.csv`, `ledger.csv` (every participant's ground-truth
+position, cash, fees and volume) and `summary.txt`. Configuration files are strict JSON with integers only; every key is
+optional, and an unknown key is an error naming its line, column and dotted path. The settings
+are in [include/lob/sim/config.hpp](include/lob/sim/config.hpp), and `configs/smoke.json` is a
+short run whose hash is pinned in the tests. The contract is
+[docs/semantics.md section 11](docs/semantics.md#11-simulator-contract), and the design is in
+[docs/simulator.md](docs/simulator.md). Exit codes: 0 ok, 2 usage error, 3 bad configuration,
+4 output error, 5 a simulation check failed, 6 internal error.
+
 ## Layout
 
 ```
@@ -166,21 +232,29 @@ src/common/      canonical encoding + hashes, bounded text I/O, CSV codec, journ
 src/reference/   the reference matching engine (empty or restored from a snapshot)
 src/pooled/      the shared matching core, instantiated for both level stores
 src/tools/       lob::replay, lob::recover and the differential reports, the library cores of the tools
-tools/           lob_replay, lob_recover and lob_diff command-line front ends
+include/lob/sim/, src/sim/  the simulator: scheduler and delay channels, L3 feed and client book,
+                 fair value and agents, risk gateway, ledger, market maker, the simulation loop,
+                 configuration and its strict JSON reader
+tools/           lob_replay, lob_recover, lob_diff and lob_simulate command-line front ends
 tests/unit/      types, hash, RNG, config, codec, journal, snapshot files and validation, pool,
                  index, bitmap and level stores
 tests/golden/    golden fixtures are self-consistent (A1 data) and every engine reproduces them (A1)
 tests/engine/    lifecycle edges (A2), random-stream properties, extreme values (A4), restart (A6);
                  typed, so every test runs on every engine
 tests/differential/  the runner and shrinker, checked against deliberately broken engines (A3)
+tests/sim/       scheduler, channels, feed vs engine (A9), ledger and risk fixtures, the market
+                 maker, scripted cancel/fill races, causality and delayed views (A7), determinism
+                 and the pinned smoke run (A10), configuration parsing
 tests/alloc/     zero allocations inside apply() (A11); its own executable, with operator new replaced
 tests/tools/     lob::replay and lob::recover results and failure paths, cross-engine restarts
-fuzz/            parser fuzz targets (A5; the commands target also compares the engines),
+fuzz/            parser fuzz targets (A5; the commands target also compares the engines; the
+                 sim_config target round-trips configurations),
                  standalone driver, seed corpus, dictionary
 tests/support/   shared harness (the list of engines) and the allocation counter
 fixtures/        golden command trace, expected events, pinned hashes
+configs/         simulator configurations: smoke (pinned) and demo
 scripts/         bootstrap.sh, canonical_hash.py (independent check of the hash encoding)
-docs/            semantics (the contract), design (the three engines), limitations,
+docs/            semantics (the contract), design (the three engines), simulator, limitations,
                  per-phase notes
 ```
 

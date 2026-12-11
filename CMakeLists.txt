@@ -42,6 +42,15 @@ add_library(
   src/common/validation.cpp
   src/pooled/engine.cpp
   src/reference/book.cpp
+  src/sim/config.cpp
+  src/sim/config_json.cpp
+  src/sim/feed.cpp
+  src/sim/generator.cpp
+  src/sim/ledger.cpp
+  src/sim/risk.cpp
+  src/sim/scheduler.cpp
+  src/sim/simulator.cpp
+  src/sim/strategy.cpp
   src/tools/differential.cpp
   src/tools/replay.cpp)
 add_library(lob::core ALIAS lob_core)
@@ -49,11 +58,22 @@ target_include_directories(lob_core PUBLIC ${PROJECT_SOURCE_DIR}/include)
 target_compile_features(lob_core PUBLIC cxx_std_20)
 lob_set_project_warnings(lob_core)
 
-foreach(tool lob_replay lob_recover lob_diff)
+foreach(tool lob_replay lob_recover lob_diff lob_simulate)
   add_executable(${tool} tools/${tool}.cpp)
   target_link_libraries(${tool} PRIVATE lob::core)
   lob_set_project_warnings(${tool})
 endforeach()
+
+# The simulator's artifacts name the source they came from. Read once, at configure time.
+execute_process(
+  COMMAND git rev-parse --short=12 HEAD
+  WORKING_DIRECTORY ${PROJECT_SOURCE_DIR}
+  OUTPUT_VARIABLE LOB_SOURCE_REVISION
+  OUTPUT_STRIP_TRAILING_WHITESPACE ERROR_QUIET)
+if(NOT LOB_SOURCE_REVISION)
+  set(LOB_SOURCE_REVISION "unknown")
+endif()
+target_compile_definitions(lob_simulate PRIVATE LOB_SOURCE_REVISION="${LOB_SOURCE_REVISION}")
 
 if(LOB_BUILD_TESTS)
   enable_testing()

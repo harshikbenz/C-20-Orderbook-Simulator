@@ -124,6 +124,47 @@ built yet. Nothing here should be described as a finished feature.
 - **No speed claim.** Whether the ladder's O(1) level operations beat the sorted arrays' short
   shifts on realistic books is measured in Phase 5, not assumed here.
 
+## Simulator (Phase 4)
+
+- **A model, not a market.** One instrument, one venue, one thread. The background flow is random
+  (not fitted to any data), and the informed traders read the hidden fair value directly. The
+  P&L, markouts and fill counts show that the mechanics work (delays, races, adverse selection);
+  they say nothing about how a real strategy would do.
+- **The exchange has no processing time and no capacity limit.** A command is applied the instant
+  it arrives, and all its events carry that time; there is no queueing delay at the venue, no
+  throttling of a session, and no outage.
+- **Delays are a fixed value plus uniform jitter.** No heavy tails, no time-of-day effects, no
+  correlation between participants. Channels never lose or corrupt a message, so the client book
+  never needs gap recovery: it treats a gap as an error, and none occurs.
+- **The market maker is deliberately simple.** One order per side, a linear inventory skew, a
+  throttle, and no hedging, no alpha, no adaptive spread. Its parameters are chosen so the demo
+  shows each mechanism, not to make money.
+- **The risk gateway is conservative.** It reserves each order's full open quantity until a report
+  closes it, and a replace reserves the old and the new order together. Near the position limit
+  it refuses quotes that would in fact have fit. It checks one strategy; the other participants
+  have no gateway.
+- **The emergency stop is the strategy's own.** It stops that strategy's gateway and cancels its
+  orders. The rest of the market keeps trading, and there is no venue-side kill switch.
+- **Fees are flat** (per fill and per lot): no maker rebates, no tiers, and no difference between
+  maker and taker.
+- **Settings are shared by role.** Every background trader uses one configuration, every informed
+  trader another; the JSON subset has no arrays, so there are no per-participant settings.
+  Probabilities are in per mille because floats are refused.
+- **Equity is a mark unless the run flattens.** With `mark_to_market` the final inventory is
+  valued at the last mid the strategy observed (labelled stale if its book lacked a side). With
+  `flatten`, market orders close it, which can leave a residual if the book runs out.
+- **Markouts count only fills whose horizon ended inside the run,** so the 100 ms column leaves out
+  the last 100 ms of fills. They are measured against the exchange's true mid and the hidden fair
+  value, not the strategy's delayed view.
+- **Only the smoke run's hash is pinned.** `configs/smoke.json` (100 ms) is checked on all three
+  engines and on macOS and Linux CI. The 1-second demo's hash is printed but not pinned.
+- **The live checks cost about 6×.** The demo takes 0.40 s with the per-command feed-book
+  comparison, the engines' self-checks and the exposure check, and 0.07 s without (release, M1).
+  The simulator itself allocates (feed batches, event vectors, maps); only the engines' `apply()`
+  is allocation-free.
+- **`source_revision` is read when CMake configures.** A build after new commits that does not
+  re-run the configure step prints the older revision.
+
 ## Fuzzing
 
 - **Coverage-guided fuzzing runs only in Linux CI**, for 60 seconds per target per push: a smoke
@@ -134,11 +175,15 @@ built yet. Nothing here should be described as a finished feature.
   engine and the candidates (pooled, and ladder on bands of at most 65,536 ticks), which must agree
   on results, events and snapshots. It uses a small capacity (16 orders, 8
   levels) so capacity rejects are reachable, which means it rarely builds a deep book.
+- **The simulator's configuration reader is fuzzed for robustness and round trips only.** The
+  `sim_config` target checks that no input crashes or hangs the reader and that every accepted
+  configuration survives `to_json` and back. It does not run the simulations those
+  configurations describe.
 
-## Not built yet (as of Phase 3b)
+## Not built yet (as of Phase 4)
 
-- No simulator, market-data feed, strategy, risk checks, or ledger (Phase 4).
-- No benchmarks, profiling, or report (Phase 5).
+- No benchmarks, latency histograms, open-loop load, profiling, report, or replay viewer
+  (Phase 5).
 
 ## Known environment gaps
 
