@@ -17,8 +17,8 @@ built yet. Nothing here should be described as a finished feature.
 ## Reference engine (Phase 1)
 
 - **Built for clarity, not speed.** It uses `std::map`, `std::list` and `std::unordered_map`, so
-  it allocates on every resting order and chases pointers. It is the oracle for the faster engines,
-  not a benchmark contender, and no performance number for it is published.
+  it allocates on every resting order and chases pointers. It supplies the correctness oracle and
+  the baseline for the benchmark matrix.
 - **Not allocation-failure-safe.** Logical capacity (`max_live_orders`, `max_price_levels`) is
   enforced exactly, before any trade. A physical `std::bad_alloc` in the middle of a command would
   leave the book unspecified. The pooled engine preallocates and cannot fail this way.
@@ -31,7 +31,7 @@ built yet. Nothing here should be described as a finished feature.
   [design.md](design.md#memory).
 - **Deep level changes cost a shift.** Levels are a sorted array per side with the best price at
   the end. Adding or removing a level `d` positions behind the best moves `d` entries, so it is
-  O(d), not O(log L). No benchmark yet shows whether that matters (Phase 5).
+  O(d), not O(log L). The [cancel profile](benchmarks/README.md) quantifies these shifts.
 - **The ID hash is not keyed.** It is fixed and public, so a participant could pick client IDs
   that collide and lengthen probe runs, slowing lookups near them. Correctness is unaffected and
   the table cannot overflow (it is sized for the capacity), but the slowdown is not bounded. A
@@ -40,8 +40,6 @@ built yet. Nothing here should be described as a finished feature.
 - **Handle generations are 32 bits.** A stale handle could match again after its slot was reused
   2^32 times. The engine itself never keeps a handle past its order's release; the generation
   only makes such a mistake detectable.
-- **No speed claim.** The pooled engine is built for bounded memory and no allocation in
-  `apply()`. Whether it is faster than the reference engine is not measured until Phase 5.
 - **What the allocation test covers.** It replaces the global `operator new` and `delete` (every
   form), so it runs in its own test executable, and counts only inside `apply()`: building a book,
   `snapshot()` and `check_invariants()` allocate by design. Memory obtained by calling `malloc`
@@ -121,8 +119,6 @@ built yet. Nothing here should be described as a finished feature.
 - **The fuzz target runs the ladder only on narrow bands.** It joins the comparison when the input's
   band is at most 65,536 ticks, to keep each fuzz input fast; on wider bands only the pooled engine
   is compared with the reference.
-- **No speed claim.** Whether the ladder's O(1) level operations beat the sorted arrays' short
-  shifts on realistic books is measured in Phase 5, not assumed here.
 
 ## Simulator (Phase 4)
 
@@ -180,10 +176,13 @@ built yet. Nothing here should be described as a finished feature.
   configuration survives `to_json` and back. It does not run the simulations those
   configurations describe.
 
-## Not built yet (as of Phase 4)
+## Measurements and viewer (Phase 5)
 
-- No benchmarks, latency histograms, open-loop load, profiling, report, or replay viewer
-  (Phase 5).
+- The [report](benchmarks/README.md) covers one Mac, one seed, a narrow band and
+  one-sided synthetic orders. Queueing uses scheduled arrivals in memory. It excludes
+  network delays. The operation profile counts shifts rather than sampling CPU stacks.
+- The HTML viewer is for short traces from an empty book. It truncates depth and FIFO
+  display, and does not replace the canonical CSV validator or recovery tool.
 
 ## Known environment gaps
 

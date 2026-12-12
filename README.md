@@ -24,7 +24,7 @@ Public or synthetic data only. Benchmarks are machine-specific and always state 
 | 3 | Pooled engine, open-addressed index, allocation counter, differential runner + shrinker; `lob_diff` | LOB-A3–A6, A11 | **done** |
 | 3b | Tick-ladder engine (shared preallocated core, per-tick levels + bitmaps), three-way differential tests | LOB-A3, A11 | **done** |
 | 4 | Simulator: L3 feed + client book, latency, informed flow, market maker, risk, ledger; `lob_simulate` | LOB-A7, A9, A10 | **done** |
-| 5 | Workload matrix, latency histograms, open-loop load, profiling, report, replay viewer | LOB-A8 | next |
+| 5 | Workload matrix, latency histograms, open-loop load, profiling, report, replay viewer | LOB-A8 | **done** |
 
 The full contract is [docs/semantics.md](docs/semantics.md). How the engines are built, and why,
 is in [docs/design.md](docs/design.md); the simulator's design is in
@@ -56,6 +56,23 @@ clang lacks; CI runs it on Linux for 60 seconds per target:
 cmake --preset fuzz && cmake --build --preset fuzz          # Linux clang 18+
 build/fuzz/fuzz/fuzz_codec fuzz/corpus/codec -dict=fuzz/lob.dict -max_len=8192 -max_total_time=60
 ```
+
+## Benchmark and inspect a replay
+
+[Performance report](docs/benchmarks/README.md) · [All 36 measurements](docs/benchmarks/matrix.md)
+
+Download the [sample viewer](docs/benchmarks/golden.html) or run these after the release build.
+Open the HTML locally and step through
+the golden trace. On command 6, watch order #5 join behind #4 after replacement.
+
+```bash
+python3 scripts/benchmark.py --smoke --out results/smoke.json
+python3 scripts/replay_viewer.py fixtures/expected_events.csv results/replay.html
+```
+
+The viewer accepts lob_replay or simulator events starting at sequence 1.
+It shows the first 200 commands by default (up to 1,000 with `--limit`),
+eight levels per side and ten orders per level. Use a modern browser.
 
 ## Replay a command file
 
@@ -253,7 +270,8 @@ fuzz/            parser fuzz targets (A5; the commands target also compares the 
 tests/support/   shared harness (the list of engines) and the allocation counter
 fixtures/        golden command trace, expected events, pinned hashes
 configs/         simulator configurations: smoke (pinned) and demo
-scripts/         bootstrap.sh, canonical_hash.py (independent check of the hash encoding)
+benchmarks/      matching, latency and allocation drivers
+scripts/         bootstrap, independent hash check, benchmarks, profile, report and viewer
 docs/            semantics (the contract), design (the three engines), simulator, limitations,
                  per-phase notes
 ```

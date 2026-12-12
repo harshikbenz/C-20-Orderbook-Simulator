@@ -1,0 +1,83 @@
+<!doctype html><meta charset="utf-8"><meta name="viewport" content="width=device-width">
+<title>Order book replay</title><style>
+body{font:16px system-ui;background:#101c2b;color:#ebf3fc;margin:5vh auto;padding:0 4%;max-width:960px}
+header,nav,.book{display:flex;gap:1rem;align-items:center;justify-content:space-between}
+h1{letter-spacing:-.05em}small,aside{color:#a3b8d0}a{color:#92dfff;padding:.5rem}
+section{display:none}section:target,body:not(:has(section:target)) section:first-of-type{display:block}
+nav,article{background:#192b40;border-radius:12px;padding:1rem}
+.book{align-items:stretch;margin:1rem 0;flex-wrap:wrap}article{flex:1;min-width:240px}
+h3{color:#67dfc1}article+article h3{color:#ffaf90}
+p,li{font:15px/1.7 ui-monospace,monospace;overflow-wrap:anywhere}
+li::marker{color:#8da4be}b{color:#ffda87}nav{position:sticky;top:0}
+</style><header><h1>Order book replay</h1>
+<small>AFTER EACH COMMAND</small></header><aside>Best 8 levels · price in ticks · FIFO from left to right</aside>
+<section id="c1"><nav><a href="#c1">← Back</a>
+        <strong>Command 1 / 7</strong><a href="#c2">Next →</a></nav><div class="book">
+<article><h3>Bids</h3>
+<aside>Empty</aside>
+</article>
+<article><h3>Asks</h3>
+<p><b>101</b> · 5 lots<br>#1 × 5</p>
+</article>
+</div><h2>Events</h2><ol><li>ACK #1</li><li>RESTED #1 · S 5 @ 101</li></ol>
+</section>
+<section id="c2"><nav><a href="#c1">← Back</a>
+        <strong>Command 2 / 7</strong><a href="#c3">Next →</a></nav><div class="book">
+<article><h3>Bids</h3>
+<aside>Empty</aside>
+</article>
+<article><h3>Asks</h3>
+<p><b>101</b> · 9 lots<br>#1 × 5 → #2 × 4</p>
+</article>
+</div><h2>Events</h2><ol><li>ACK #2</li><li>RESTED #2 · S 4 @ 101</li></ol>
+</section>
+<section id="c3"><nav><a href="#c2">← Back</a>
+        <strong>Command 3 / 7</strong><a href="#c4">Next →</a></nav><div class="book">
+<article><h3>Bids</h3>
+<aside>Empty</aside>
+</article>
+<article><h3>Asks</h3>
+<p><b>101</b> · 2 lots<br>#2 × 2</p>
+</article>
+</div><h2>Events</h2><ol><li>ACK #3</li><li>TRADE #3 × maker #1 · 5 @ 101 · 0 left</li><li>TRADE #3 × maker #2 · 2 @ 101 · 2 left</li></ol>
+</section>
+<section id="c4"><nav><a href="#c3">← Back</a>
+        <strong>Command 4 / 7</strong><a href="#c5">Next →</a></nav><div class="book">
+<article><h3>Bids</h3>
+<aside>Empty</aside>
+</article>
+<article><h3>Asks</h3>
+<p><b>101</b> · 1 lots<br>#2 × 1</p>
+</article>
+</div><h2>Events</h2><ol><li>REDUCED #2 · 1 @ 101 · 1 left</li></ol>
+</section>
+<section id="c5"><nav><a href="#c4">← Back</a>
+        <strong>Command 5 / 7</strong><a href="#c6">Next →</a></nav><div class="book">
+<article><h3>Bids</h3>
+<aside>Empty</aside>
+</article>
+<article><h3>Asks</h3>
+<p><b>101</b> · 4 lots<br>#2 × 1 → #4 × 3</p>
+</article>
+</div><h2>Events</h2><ol><li>ACK #4</li><li>RESTED #4 · S 3 @ 101</li></ol>
+</section>
+<section id="c6"><nav><a href="#c5">← Back</a>
+        <strong>Command 6 / 7</strong><a href="#c7">Next →</a></nav><div class="book">
+<article><h3>Bids</h3>
+<aside>Empty</aside>
+</article>
+<article><h3>Asks</h3>
+<p><b>101</b> · 5 lots<br>#4 × 3 → #5 × 2</p>
+</article>
+</div><h2>Events</h2><ol><li>REPLACED #2</li><li>ACK #5</li><li>RESTED #5 · S 2 @ 101</li></ol>
+</section>
+<section id="c7"><nav><a href="#c6">← Back</a>
+        <strong>Command 7 / 7</strong><a href="#c7">Next →</a></nav><div class="book">
+<article><h3>Bids</h3>
+<aside>Empty</aside>
+</article>
+<article><h3>Asks</h3>
+<p><b>101</b> · 1 lots<br>#5 × 1</p>
+</article>
+</div><h2>Events</h2><ol><li>ACK #6</li><li>TRADE #6 × maker #4 · 3 @ 101 · 0 left</li><li>TRADE #6 × maker #5 · 1 @ 101 · 1 left</li></ol>
+</section>
