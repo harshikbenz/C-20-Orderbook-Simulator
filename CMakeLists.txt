@@ -84,3 +84,13 @@ endif()
 if(LOB_BUILD_TESTS OR LOB_FUZZ)
   add_subdirectory(fuzz)
 endif()
+
+# Keep replacement operator new out of measured timings.
+foreach(target lob_bench lob_memory)
+  add_executable(${target} benchmarks/matching.cpp)
+  target_link_libraries(${target} PRIVATE lob::core)
+  lob_set_project_warnings(${target})
+endforeach()
+target_sources(lob_memory PRIVATE tests/support/alloc_counter.cpp)
+target_include_directories(lob_memory PRIVATE tests)
+target_compile_definitions(lob_memory PRIVATE LOB_COUNT_ALLOCATIONS)

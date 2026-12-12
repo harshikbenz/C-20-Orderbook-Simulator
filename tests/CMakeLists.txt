@@ -90,3 +90,11 @@ set_tests_properties(lob_simulate_usage_error PROPERTIES WILL_FAIL TRUE)
 add_test(NAME lob_simulate_artifacts_recover
          COMMAND sh -c "\"$<TARGET_FILE:lob_simulate>\" --config \"${PROJECT_SOURCE_DIR}/configs/smoke.json\" --out \"${CMAKE_CURRENT_BINARY_DIR}/sim_smoke\" > /dev/null && \"$<TARGET_FILE:lob_recover>\" \"${CMAKE_CURRENT_BINARY_DIR}/sim_smoke/journal.csv\" --check-invariants --expect \"${CMAKE_CURRENT_BINARY_DIR}/sim_smoke/events.csv\"")
 set_tests_properties(lob_simulate_artifacts_recover PROPERTIES PASS_REGULAR_EXPRESSION "result +ok")
+
+if(Python3_FOUND)
+  add_test(NAME phase5_matrix_and_viewer
+           COMMAND ${Python3_EXECUTABLE} -I ${PROJECT_SOURCE_DIR}/tests/tools/test_phase5.py
+                   $<TARGET_FILE_DIR:lob_bench>)
+  add_test(NAME phase5_invalid_depth COMMAND lob_bench steady 99 1 reference core 4000000)
+  set_tests_properties(phase5_invalid_depth PROPERTIES WILL_FAIL TRUE)
+endif()

@@ -52,6 +52,14 @@ struct Member {
   bool used = false;
 };
 
+// Only kind and position: the parser fills in the payload.
+Value value_of(Value::Kind kind, Position at) {
+  Value v;
+  v.kind = kind;
+  v.at = at;
+  return v;
+}
+
 // ---- the parser --------------------------------------------------------------------------------
 
 bool digit(char c) noexcept { return c >= '0' && c <= '9'; }
@@ -97,7 +105,7 @@ class Parser {
     const char c = peek();
     if (c == '{') return object(depth + 1);
     if (c == '"') {
-      Value v{.kind = Value::Kind::String, .at = here()};
+      Value v = value_of(Value::Kind::String, here());
       v.text = string();
       return v;
     }
@@ -112,7 +120,7 @@ class Parser {
   // NOLINTNEXTLINE(misc-no-recursion): bounded by kMaxDepth
   Value object(int depth) {
     if (depth > kMaxDepth) fail("objects nest deeper than 8 levels");
-    Value v{.kind = Value::Kind::Object, .at = here()};
+    Value v = value_of(Value::Kind::Object, here());
     advance();  // '{'
     skip();
     if (peek() == '}') {
@@ -189,7 +197,7 @@ class Parser {
   }
 
   Value boolean() {
-    Value v{.kind = Value::Kind::Boolean, .at = here()};
+    Value v = value_of(Value::Kind::Boolean, here());
     const std::string_view rest = text_.substr(pos_);
     std::size_t length = 0;
     if (rest.starts_with("true")) {
@@ -209,7 +217,7 @@ class Parser {
   }
 
   Value integer() {
-    Value v{.kind = Value::Kind::Integer, .at = here()};
+    Value v = value_of(Value::Kind::Integer, here());
     const bool negative = peek() == '-';
     if (negative) advance();
     if (!digit(peek())) fail("expected digits");
